@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/material_cost.php';
 
 function material_latest_purchase(PDO $pdo, int $materialId): ?array
 {
@@ -19,6 +20,7 @@ function material_purchase_revision(array $purchase): string
 
 function material_purchase_edit_block(PDO $pdo, array $purchase): ?string
 {
+    if(material_cost_purchase_protected($pdo,(int)$purchase['id']))return 'Data, quantidade e valor estão protegidos: há custo de saída registrado ou origem de devolução confirmada.';
     $payment = $pdo->prepare('SELECT status, paid_at, payment_history_locked FROM payables WHERE material_purchase_id = ?');
     $payment->execute([(int)$purchase['id']]);
     $account = $payment->fetch(PDO::FETCH_ASSOC);
@@ -95,6 +97,7 @@ function material_update_latest_purchase(PDO $pdo, int $materialId, array $input
             $statement = $pdo->prepare("UPDATE stock_movements SET quantity = ? WHERE material_id = ? AND purchase_id = ? AND movement_type = 'entrada' AND ticket_id IS NULL");
             $statement->execute([$quantity, $materialId, (int)$purchase['id']]);
         }
+        if($amountChanged){$updated=material_latest_purchase($pdo,$materialId);material_cost_sync_purchase($pdo,$updated);}
         $difference = false;
         if ((float)$total !== (float)$purchase['total_cost']) {
             $difference = purchase_payable_sync($pdo, (int)$purchase['id'], (float)$total);

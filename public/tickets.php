@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/../src/layout.php';
 require_once __DIR__ . '/../src/material_rules.php';
+require_once __DIR__ . '/../src/material_cost.php';
 require_once __DIR__ . '/../src/ticket_billing_integrity.php';
 require_once __DIR__ . '/../src/ticket_finance.php';
 require_once __DIR__ . '/../src/ticket_monthly_lock.php';
@@ -1632,7 +1633,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     try {
 
+        if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME)==='mysql') $pdo->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
         $pdo->beginTransaction();
+        $costMovementStart=(int)$pdo->query('SELECT COALESCE(MAX(id),0) FROM stock_movements')->fetchColumn();
         $financeContext=finance_prepare_ticket($pdo,$id,$client);
 
         /*
@@ -1682,9 +1685,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             |--------------------------------------------------------------------------
             */
 
-            foreach (
-                $newTotals
-                as $materialId =>
+            ksort($newTotals, SORT_NUMERIC);
+            foreach ($newTotals as $materialId =>
                 $requestedQuantity
             ) {
 
@@ -1897,9 +1899,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             |
             */
 
-            foreach (
-                $newTotals
-                as $materialId =>
+            ksort($newTotals, SORT_NUMERIC);
+            foreach ($newTotals as $materialId =>
                 $quantity
             ) {
 
@@ -1950,6 +1951,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             |--------------------------------------------------------------------------
             */
 
+            material_cost_process_movements($pdo,$ticketId,$costMovementStart);
             finance_save_plans($pdo,$ticketId,['servico'=>$serviceSchedule,'materiais'=>$materialSchedule],$financeContext,false);
             finance_finish_ticket($pdo,$financeContext);
 
@@ -2128,6 +2130,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 )
             );
 
+
+        sort($allMaterialIds, SORT_NUMERIC);
 
         $materialDescriptions = [];
 
@@ -2652,6 +2656,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         */
 
         $preserveDates=$financeContext['old'] && (int)$financeContext['old']['client_id']===$client && substr($financeContext['old']['occurred_at'],0,10)===substr($occurredAt,0,10);
+        material_cost_process_movements($pdo,$id,$costMovementStart);
         finance_save_plans($pdo,$id,['servico'=>$serviceSchedule,'materiais'=>$materialSchedule],$financeContext,(bool)$preserveDates);
         finance_finish_ticket($pdo,$financeContext);
 

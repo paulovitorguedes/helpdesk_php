@@ -16,6 +16,9 @@ foreach(['src','public'] as $folder) {
     }
 }
 // Nunca ler/copiar config/config.php ou conectar no servidor/banco reais.
+$costPath=$root.'/source/src/material_cost.php';$costSource=str_replace('function material_cost_active():bool { return true; }','function material_cost_active():bool { return false; }',file_get_contents($costPath),$costChanges);
+if($costChanges!==1)throw new RuntimeException('Adapter legado de custos nao isolado.');file_put_contents($costPath,$costSource);
+// These pre-existing fixtures have no purchase origins. Active costing has its own MariaDB/HTTP suite.
 foreach(['js','css'] as $assetFolder){foreach(glob($application.'/public/assets/'.$assetFolder.'/*') as $asset){if(is_file($asset))copy($asset,$root.'/source/public/assets/'.$assetFolder.'/'.basename($asset));}}
 file_put_contents($root.'/source/config/config.php',"<?php return ['app_name'=>'Teste de Materiais','base_url'=>''];\n");
 $bootstrap=file_get_contents($root.'/source/src/bootstrap.php');

@@ -2,6 +2,8 @@
 
 require_once __DIR__ . '/../src/layout.php';
 require_once __DIR__ . '/../src/material_rules.php';
+require_once __DIR__ . '/../src/material_cost.php';
+require_once __DIR__ . '/../src/material_cost_history.php';
 require_once __DIR__ . '/../src/material_purchase_edit.php';
 require_once __DIR__ . '/../src/material_invoices.php';
 
@@ -373,6 +375,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ]);
 
 
+            material_cost_register_purchase($pdo, $purchaseId);
             purchase_payable_create($pdo, $materialId, $purchaseId, $supplier, $totalCost);
             $pdo->commit();
 
@@ -678,7 +681,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         ]);
 
 
-        purchase_payable_create($pdo, $materialId, $purchaseId, $supplier, $totalCost);
+        material_cost_register_purchase($pdo, $purchaseId);
+            purchase_payable_create($pdo, $materialId, $purchaseId, $supplier, $totalCost);
             $pdo->commit();
 
 
@@ -839,8 +843,9 @@ render_header('Materiais');
          COMPRAS
     ================================================================= -->
 
-                    <h6>
-                        Compras
+                    <?php render_material_cost_history($pdo,(int)$historyMaterial['id']); ?>
+                    <?php if(material_cost_active()): ?><p><a class="btn btn-sm btn-outline-primary" href="<?= e(base_url('material-cost-origins.php?material_id='.(int)$historyMaterial['id'])) ?>">Origens para devolução de peças antigas</a></p><?php endif; ?>
+                    <h6>Compras
                     </h6>
 
                     <div class="table-responsive mb-4">
