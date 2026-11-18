@@ -73,3 +73,15 @@ $crossA=$makeAccount(24);$crossB=$makeAccount(25);
 $results=$runConcurrent('cross-account',['a'=>['account'=>(int)$crossA['id'],'values'=>$makePayment($crossA)],'b'=>['account'=>(int)$crossB['id'],'values'=>$makePayment($crossB)]],[24,25]);
 $check($results[0]['error']===null&&$results[1]['error']===null&&count(payable_payment_rows($pdo,(int)$crossA['id']))===1&&count(payable_payment_rows($pdo,(int)$crossB['id']))===1,'Primeiros pagamentos em contas distintas concluem sem conflito de intervalos vazios');
 file_put_contents($folder.'/preview-payment-account.txt',(string)$aid);
+$retryAccount=$makeAccount(26);$retryInput=$makePayment($retryAccount);
+$pdo->exec("SET @test_deadlock_seen=0; CREATE TRIGGER simulate_payment_deadlock BEFORE INSERT ON payable_payments FOR EACH ROW BEGIN IF COALESCE(@test_deadlock_seen,0)=0 THEN SET @test_deadlock_seen=1; SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO=1213,MESSAGE_TEXT='Deadlock sintetico'; END IF; END");
+$retryResult=payable_record_payment($pdo,(int)$retryAccount['id'],$retryInput,1);
+$check($retryResult['duplicate']===false&&count(payable_payment_rows($pdo,(int)$retryAccount['id']))===1,'Deadlock repete transacao inteira e registra somente um pagamento');
+$retryResult=payable_record_payment($pdo,(int)$retryAccount['id'],$retryInput,1);
+$check($retryResult['duplicate']===true&&count(payable_payment_rows($pdo,(int)$retryAccount['id']))===1,'Reenvio apos repeticao por deadlock conserva idempotencia');
+$pdo->exec('DROP TRIGGER simulate_payment_deadlock');
+$retryAccount=$makeAccount(27);$beforeRetry=$fingerprint($pdo);$pdo->exec('SET @test_deadlock_count=0');
+$pdo->exec("CREATE TRIGGER simulate_persistent_deadlock BEFORE INSERT ON payable_payments FOR EACH ROW BEGIN SET @test_deadlock_count=COALESCE(@test_deadlock_count,0)+1; SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO=1213,MESSAGE_TEXT='Deadlock persistente sintetico'; END");
+$failed=false;try{payable_record_payment($pdo,(int)$retryAccount['id'],$makePayment($retryAccount),1);}catch(PDOException){$failed=true;}
+$check($failed&&(int)$pdo->query('SELECT @test_deadlock_count')->fetchColumn()===3&&$beforeRetry===$fingerprint($pdo),'Deadlock persistente limita tres tentativas e preserva todos os registros');
+$pdo->exec('DROP TRIGGER simulate_persistent_deadlock');

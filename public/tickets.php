@@ -3,6 +3,7 @@
 require_once __DIR__ . '/../src/layout.php';
 require_once __DIR__ . '/../src/material_rules.php';
 require_once __DIR__ . '/../src/ticket_billing_integrity.php';
+require_once __DIR__ . '/../src/ticket_finance.php';
 require_once __DIR__ . '/../src/ticket_monthly_lock.php';
 
 require_page_access('tickets.php');
@@ -552,273 +553,24 @@ function billingSchedulesAreEqual(
 |--------------------------------------------------------------------------
 */
 
-function saveBillingSchedule(
-    PDO $pdo,
-    int $ticketId,
-    string $chargeType,
-    array $newSchedule
-): void {
-
-    detach_mismatched_ticket_billing($pdo, $ticketId, $chargeType);
-
-    $stmt = $pdo->prepare("
-        SELECT
-            id,
-            installment_number,
-            installment_count,
-            due_date,
-            amount,
-            receivable_id
-        FROM ticket_billing_installments
-        WHERE ticket_id = ?
-          AND charge_type = ?
-        ORDER BY installment_number
-    ");
-
-    $stmt->execute([
-        $ticketId,
-        $chargeType
-    ]);
-
-    $currentRows = $stmt->fetchAll();
-
-    if (
-        billingSchedulesAreEqual(
-            $currentRows,
-            $newSchedule
-        )
-    ) {
-        return;
-    }
-
-    $linkedAmounts = [];
-
-    foreach ($currentRows as $row) {
-
-        $receivableId =
-            (int)($row['receivable_id'] ?? 0);
-
-        if ($receivableId <= 0) {
-            continue;
-        }
-
-        if (!isset($linkedAmounts[$receivableId])) {
-            $linkedAmounts[$receivableId] = 0.0;
-        }
-
-        $linkedAmounts[$receivableId] +=
-            (float)$row['amount'];
-    }
-
-    foreach (
-        $linkedAmounts
-        as $receivableId => $linkedAmount
-    ) {
-
-        $stmt = $pdo->prepare("
-            SELECT
-                id,
-                paid_amount
-            FROM receivables
-            WHERE id = ?
-            FOR UPDATE
-        ");
-
-        $stmt->execute([
-            $receivableId
-        ]);
-
-        $receivable = $stmt->fetch();
-
-        if (
-            $receivable
-            &&
-            (float)$receivable['paid_amount'] > 0
-        ) {
-
-            throw new Exception(
-                'A cobrança de '
-                    . (
-                        $chargeType === 'servico'
-                        ? 'serviço'
-                        : 'materiais'
-                    )
-                    . ' já possui pagamento registrado no Contas a Receber. '
-                    . 'Estorne primeiro os pagamentos dessa conta antes de alterar o cronograma financeiro.'
-            );
-        }
-    }
-
-    foreach (
-        $linkedAmounts
-        as $receivableId => $linkedAmount
-    ) {
-
-        $stmt = $pdo->prepare("
-            SELECT
-                id,
-                monthly_fee,
-                services_amount,
-                materials_amount,
-                extra_visits_amount,
-                discount_amount,
-                advances_amount,
-                previous_balance,
-                paid_amount
-            FROM receivables
-            WHERE id = ?
-            FOR UPDATE
-        ");
-
-        $stmt->execute([
-            $receivableId
-        ]);
-
-        $receivable = $stmt->fetch();
-
-        if (!$receivable) {
-            continue;
-        }
-
-        $servicesAmount =
-            (float)$receivable['services_amount'];
-
-        $materialsAmount =
-            (float)$receivable['materials_amount'];
-
-        if ($chargeType === 'servico') {
-
-            $servicesAmount =
-                max(
-                    0,
-                    $servicesAmount - $linkedAmount
-                );
-        } else {
-
-            $materialsAmount =
-                max(
-                    0,
-                    $materialsAmount - $linkedAmount
-                );
-        }
-
-        $newTotal =
-            max(
-                0,
-                (float)$receivable['monthly_fee']
-                    + $servicesAmount
-                    + $materialsAmount
-                    + (float)$receivable['extra_visits_amount']
-                    + (float)$receivable['previous_balance']
-                    - (float)$receivable['advances_amount']
-                    - (float)$receivable['discount_amount']
-            );
-
-        $paidAmount =
-            (float)$receivable['paid_amount'];
-
-        $newStatus =
-            $paidAmount >= $newTotal
-            ? 'pago'
-            : (
-                $paidAmount > 0
-                ? 'parcial'
-                : 'pendente'
-            );
-
-        $stmt = $pdo->prepare("
-            UPDATE receivables
-            SET
-                services_amount = ?,
-                materials_amount = ?,
-                total_amount = ?,
-                status = ?
-            WHERE id = ?
-        ");
-
-        $stmt->execute([
-            $servicesAmount,
-            $materialsAmount,
-            $newTotal,
-            $newStatus,
-            $receivableId
-        ]);
-    }
-
-    $stmt = $pdo->prepare("
-        DELETE FROM ticket_billing_installments
-        WHERE ticket_id = ?
-          AND charge_type = ?
-    ");
-
-    $stmt->execute([
-        $ticketId,
-        $chargeType
-    ]);
-
-    if (empty($newSchedule)) {
-        return;
-    }
-
-    $stmt = $pdo->prepare("
-        INSERT INTO ticket_billing_installments (
-            ticket_id,
-            charge_type,
-            installment_number,
-            installment_count,
-            due_date,
-            amount
-        )
-        VALUES (?, ?, ?, ?, ?, ?)
-    ");
-
-    foreach ($newSchedule as $installment) {
-
-        $stmt->execute([
-            $ticketId,
-            $chargeType,
-            $installment['installment_number'],
-            $installment['installment_count'],
-            $installment['due_date'],
-            $installment['amount']
-        ]);
-    }
+function saveBillingSchedule(PDO $pdo,int $ticketId,string $chargeType,array $newSchedule):void
+{
+    $owned=finance_gate_enter($pdo);
+    try {
+        if(!$pdo->inTransaction())throw new LogicException('Cronograma exige transação.');
+        detach_mismatched_ticket_billing($pdo,$ticketId,$chargeType);
+        $s=$pdo->prepare('SELECT * FROM ticket_billing_installments WHERE ticket_id=? AND charge_type=? ORDER BY installment_number');$s->execute([$ticketId,$chargeType]);
+        if(billingSchedulesAreEqual($s->fetchAll(),$newSchedule))return;
+        if(finance_ticket_locked($pdo,$ticketId))throw new RuntimeException('Chamado bloqueado por quitação.');
+        $s=$pdo->prepare('SELECT client_id FROM tickets WHERE id=?');$s->execute([$ticketId]);$ctx=finance_prepare_ticket($pdo,$ticketId,(int)$s->fetchColumn());
+        $plans=$ctx['schedules'];$plans[$chargeType]=$newSchedule;
+        finance_save_plans($pdo,$ticketId,$plans,$ctx,false);finance_finish_ticket($pdo,$ctx);
+    } finally { finance_gate_leave($pdo,$owned); }
 }
 
-
-/*
-|--------------------------------------------------------------------------
-| MODO EDITAR
-|--------------------------------------------------------------------------
-*/
-
-/*
-|--------------------------------------------------------------------------
-| TRAVA DE EDICAO
-|--------------------------------------------------------------------------
-*/
-
-function ticket_locked(
-    PDO $pdo,
-    int $ticketId
-): bool {
-
-    if ($ticketId <= 0) {
-        return false;
-    }
-
-    $stmt = $pdo->prepare("
-        SELECT COUNT(*)
-        FROM ticket_billing_installments tbi
-        INNER JOIN receivables r
-            ON r.id = tbi.receivable_id
-        WHERE tbi.ticket_id = ?
-          AND r.paid_amount > 0
-    ");
-
-    $stmt->execute([$ticketId]);
-
-    return (int)$stmt->fetchColumn() > 0;
+function ticket_locked(PDO $pdo,int $ticketId):bool
+{
+    return finance_ticket_locked($pdo,$ticketId);
 }
 
 $editTicket = null;
@@ -967,6 +719,8 @@ if (isset($_GET['edit'])) {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     csrf_check();
+    try { finance_request_gate($pdo); }
+    catch (RuntimeException $error) { flash('danger',$error->getMessage()); redirect(base_url('tickets.php')); }
 
 
     /*
@@ -1005,7 +759,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($monthlyReason !== null || ticket_locked($pdo, $id)) {
                 ticket_save_locked_text($pdo, $id, $_POST);
                 $pdo->commit();
-                flash('warning', $monthlyReason ?? 'Chamado bloqueado por recebimento. Somente Reclamante, Solicitação e Solução aplicada foram considerados.');
+                flash('warning', $monthlyReason ?? 'Chamado bloqueado por quitação. Somente Reclamante, Solicitação e Solução aplicada foram considerados.');
                 redirect($returnListUrl);
             }
             $pdo->rollBack();
@@ -1879,7 +1633,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
 
         $pdo->beginTransaction();
-
+        $financeContext=finance_prepare_ticket($pdo,$id,$client);
 
         /*
         |--------------------------------------------------------------------------
@@ -2196,21 +1950,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             |--------------------------------------------------------------------------
             */
 
-            saveBillingSchedule(
-                $pdo,
-                $ticketId,
-                'servico',
-                $serviceSchedule
-            );
-
-
-            saveBillingSchedule(
-                $pdo,
-                $ticketId,
-                'materiais',
-                $materialSchedule
-            );
-
+            finance_save_plans($pdo,$ticketId,['servico'=>$serviceSchedule,'materiais'=>$materialSchedule],$financeContext,false);
+            finance_finish_ticket($pdo,$financeContext);
 
             assert_ticket_billing_ownership($pdo, $ticketId);
             $pdo->commit();
@@ -2269,7 +2010,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($monthlyReason !== null || ticket_locked($pdo, $id)) {
             ticket_save_locked_text($pdo, $id, $_POST);
             $pdo->commit();
-            flash('warning', $monthlyReason ?? 'Chamado bloqueado por recebimento. Somente os três campos textuais foram considerados.');
+            flash('warning', $monthlyReason ?? 'Chamado bloqueado por quitação. Somente os três campos textuais foram considerados.');
             redirect($returnListUrl);
         }
 
@@ -2910,21 +2651,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         |--------------------------------------------------------------------------
         */
 
-        saveBillingSchedule(
-            $pdo,
-            $id,
-            'servico',
-            $serviceSchedule
-        );
-
-
-        saveBillingSchedule(
-            $pdo,
-            $id,
-            'materiais',
-            $materialSchedule
-        );
-
+        $preserveDates=$financeContext['old'] && (int)$financeContext['old']['client_id']===$client && substr($financeContext['old']['occurred_at'],0,10)===substr($occurredAt,0,10);
+        finance_save_plans($pdo,$id,['servico'=>$serviceSchedule,'materiais'=>$materialSchedule],$financeContext,(bool)$preserveDates);
+        finance_finish_ticket($pdo,$financeContext);
 
         assert_ticket_billing_ownership($pdo, $id);
         $pdo->commit();
@@ -3602,7 +3331,7 @@ if (
 
 $ticketEditLockReason = $editTicket ? ticket_monthly_lock_reason($pdo, (int)$editTicket['id']) : null;
 if ($editTicket && $ticketEditLockReason === null && ticket_locked($pdo, (int)$editTicket['id'])) {
-    $ticketEditLockReason = 'Chamado bloqueado por recebimento. Somente Reclamante, Solicitação e Solução aplicada podem ser alterados.';
+    $ticketEditLockReason = 'Chamado bloqueado por quitação. Somente Reclamante, Solicitação e Solução aplicada podem ser alterados.';
 }
 
 render_header(

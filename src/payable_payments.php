@@ -101,6 +101,19 @@ function payable_refresh_payment_markers(PDO $pdo, array $account, array $paymen
 
 function payable_record_payment(PDO $pdo, int $accountId, array $input, int $author): array
 {
+    // InnoDB can choose a victim even when different accounts are locked in order.
+    // Retry only a rolled-back deadlock, preserving the original idempotency token.
+    for ($attempt = 0; ; $attempt++) {
+        try { return payable_record_payment_once($pdo, $accountId, $input, $author); }
+        catch (PDOException $error) {
+            if ($pdo->inTransaction() || ($error->errorInfo[1] ?? null) !== 1213 || $attempt >= 2) { throw $error; }
+            usleep(25000 * ($attempt + 1));
+        }
+    }
+}
+
+function payable_record_payment_once(PDO $pdo, int $accountId, array $input, int $author): array
+{
     $amount = payable_cents($input['amount'] ?? '');
     if ($amount <= 0) { throw new InvalidArgumentException('O pagamento deve ser maior que zero.'); }
     $number = material_whole_quantity($input['installment_number'] ?? '', 'A parcela', false, 4294967295);

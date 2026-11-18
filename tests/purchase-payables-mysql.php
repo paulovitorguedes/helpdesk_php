@@ -45,7 +45,8 @@ try{
     $pdo->exec(file_get_contents(dirname(__DIR__).'/sql/migrations/20261105_payable_payments.sql'));
     $nfBefore=$fingerprint($pdo);
     $pdo->exec(file_get_contents(dirname(__DIR__).'/sql/migrations/20261109_material_invoices.sql'));
-    $nfAfter=$fingerprint($pdo);unset($nfAfter['material_purchase_invoices'],$nfAfter['material_purchase_invoice_parts']);
+    $pdo->exec(file_get_contents(dirname(__DIR__).'/sql/migrations/20261118_ticket_financial_locks.sql'));
+    $nfAfter=$fingerprint($pdo);unset($nfAfter['material_purchase_invoices'],$nfAfter['material_purchase_invoice_parts'],$nfAfter['ticket_financial_locks']);
     $check($nfBefore===$nfAfter,'Migracao NF preserva todas as tabelas existentes');
     $check((int)$pdo->query('SELECT @@max_allowed_packet')->fetchColumn()===1048576,'Teste usa limite de pacote igual a producao: 1 MB');
     $pdo->beginTransaction();material_lock($pdo,1);
@@ -111,6 +112,7 @@ try{
     require __DIR__.'/payable-payments-mysql-cases.php';
     require __DIR__.'/material-invoices-mysql-cases.php';
     require __DIR__.'/ticket-monthly-mysql-cases.php';
+    require __DIR__.'/income-partial-cases.php';
     foreach($pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN) as $table)foreach($pdo->query('CHECK TABLE `'.$table.'`') as $result)$check($result['Msg_type']!=='error','CHECK TABLE '.$table);
     // Rehearse a complete logical restore of the migrated synthetic database.
     $dump=$folder.'/synthetic-restoration.sql';

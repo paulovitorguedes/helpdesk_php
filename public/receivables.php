@@ -1,6 +1,8 @@
 <?php
 
 require_once __DIR__ . '/../src/layout.php';
+require_once __DIR__ . '/../src/ticket_billing_integrity.php';
+require_once __DIR__ . '/../src/ticket_finance.php';
 
 require_page_access('receivables.php');
 
@@ -283,7 +285,16 @@ function recalculateCyclesForPeriod(
 |--------------------------------------------------------------------------
 */
 
-function recalculate_cycle(
+function recalculate_cycle(PDO $pdo,string $start,string $end):void
+{
+    $month=(new DateTimeImmutable($end))->format('Y-m');
+    if($month<ticket_financial_today()->format('Y-m'))return;
+    $owned=finance_gate_enter($pdo);
+    try { recalculate_cycle_current($pdo,$start,$end); }
+    finally { finance_gate_leave($pdo,$owned); }
+}
+
+function recalculate_cycle_current(
     PDO $pdo,
     string $start,
     string $end
@@ -819,6 +830,7 @@ function recalculate_cycle(
         $pdo->beginTransaction();
 
         try {
+            if($existingReceivableId){$existing=finance_account($pdo,$existingReceivableId,true);if($existing['closed_at']!==null){$pdo->rollBack();continue;}if(finance_cents($total)<finance_cents($existing['paid_amount']))throw new RuntimeException('O recálculo deixaria a dívida menor que o valor recebido. Confira os lançamentos antes de continuar.');finance_observe_settlement($pdo,$existingReceivableId);}
 
             /*
             |--------------------------------------------------------------------------
@@ -1067,6 +1079,7 @@ function recalculate_cycle(
                 $receivableId
             ]);
 
+            finance_observe_settlement($pdo,$receivableId);
             $pdo->commit();
         } catch (Throwable $e) {
 
@@ -1123,6 +1136,8 @@ if (
 ) {
 
     csrf_check();
+    try { finance_request_gate($pdo); }
+    catch (RuntimeException $error) { flash('danger',$error->getMessage()); redirect(base_url('receivables.php')); }
 
     $action =
         $_POST['action']
@@ -1318,6 +1333,9 @@ if (
                 );
             }
 
+            finance_assert_open(finance_account($pdo,$receivableId,true));
+            finance_observe_settlement($pdo,$receivableId);
+
             $currentBalance =
                 max(
                     0,
@@ -1428,6 +1446,7 @@ if (
                 $receivableId
             ]);
 
+            finance_observe_settlement($pdo,$receivableId);
             $pdo->commit();
 
             flash(
@@ -1543,6 +1562,9 @@ if (
                     'Pagamento não encontrado.'
                 );
             }
+
+            finance_assert_open(finance_account($pdo,(int)$payment['receivable_id'],true));
+            finance_observe_settlement($pdo,(int)$payment['receivable_id']);
 
             if (!empty($payment['reversed_at'])) {
 
@@ -1669,6 +1691,7 @@ if (
                 $payment['receivable_id']
             ]);
 
+            finance_release_after_reversal($pdo,(int)$payment['receivable_id'],'estorno_pagamento',(int)auth_user()['id']);
             $pdo->commit();
 
             flash(
@@ -1750,6 +1773,9 @@ if (
                 throw new Exception('Conta a receber não encontrada.');
             }
 
+            finance_assert_open($receivable);
+            finance_observe_settlement($pdo,$receivableId);
+
             $currentBalance = max(
                 0,
                 (float)$receivable['total_amount']
@@ -1818,6 +1844,7 @@ if (
                 $receivableId
             ]);
 
+            finance_observe_settlement($pdo,$receivableId);
             $pdo->commit();
 
             flash(
@@ -1921,6 +1948,9 @@ if (
                 throw new Exception('Conta vinculada ao desconto não encontrada.');
             }
 
+            finance_assert_open($receivable);
+            finance_observe_settlement($pdo,(int)$discount['receivable_id']);
+
             $stmt = $pdo->prepare("
                 UPDATE discounts
                 SET
@@ -1970,6 +2000,7 @@ if (
                 $discount['receivable_id']
             ]);
 
+            finance_release_after_reversal($pdo,(int)$discount['receivable_id'],'estorno_desconto',(int)auth_user()['id']);
             $pdo->commit();
 
             flash(

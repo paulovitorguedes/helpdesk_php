@@ -63,6 +63,11 @@ INVOICE_SQL
 
 $pdo->exec("ALTER TABLE receivables ADD client_id INTEGER; ALTER TABLE receivables ADD competence TEXT; ALTER TABLE receivables ADD closed_at TEXT; UPDATE receivables SET client_id=1,competence='2026-10'");
 $pdo->exec("ALTER TABLE receivables ADD due_date TEXT; ALTER TABLE receivables ADD cycle_start TEXT; ALTER TABLE receivables ADD cycle_end TEXT; UPDATE receivables SET cycle_start='2026-10-01',cycle_end='2026-10-31'");
+$pdo->exec("ALTER TABLE clients ADD monthly_fee NUMERIC NOT NULL DEFAULT 0; ALTER TABLE clients ADD extra_visit_fee NUMERIC NOT NULL DEFAULT 0");
+$pdo->exec(<<<'FINANCE_SQL'
+CREATE TABLE ticket_financial_locks(id INTEGER PRIMARY KEY AUTOINCREMENT,ticket_id INTEGER NOT NULL REFERENCES tickets(id),receivable_id INTEGER NOT NULL REFERENCES receivables(id),observed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,total_at_lock NUMERIC NOT NULL,paid_at_lock NUMERIC NOT NULL,discount_at_lock NUMERIC NOT NULL,released_at TEXT,release_reason TEXT,released_by INTEGER REFERENCES users(id),active_receivable_id INTEGER GENERATED ALWAYS AS(CASE WHEN released_at IS NULL THEN receivable_id ELSE NULL END) STORED,UNIQUE(ticket_id,active_receivable_id));
+FINANCE_SQL
+);
 $financialBefore=json_encode([$pdo->query('SELECT * FROM receivables')->fetchAll(),$pdo->query('SELECT * FROM payables WHERE material_purchase_id IS NULL')->fetchAll()]);
 session_save_path($root.'/sessions');
 $cookies=[];
