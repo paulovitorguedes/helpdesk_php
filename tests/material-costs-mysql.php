@@ -5,7 +5,7 @@ date_default_timezone_set('America/Sao_Paulo');
 require dirname(__DIR__).'/src/material_cost.php';
 require dirname(__DIR__).'/src/material_purchase_edit.php';
 require dirname(__DIR__).'/src/ticket_finance.php';
-$folder=getenv('HELPDESK_MATERIAL_MYSQL_TEST_FOLDER');$database='material_cost_test';$checks=0;$failures=[];$http=null;
+$folder=getenv('HELPDESK_MATERIAL_MYSQL_TEST_FOLDER');$database='material_cost_test';$checks=0;$failures=[];$http=null;$statusSuite=($argv[1]??'')==='--status';
 $pdo=new PDO('mysql:host=127.0.0.1;port=13308;charset=utf8mb4','root','',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
 function costCheck(bool $ok,string $label):void{global $checks,$failures;$checks++;if(!$ok)$failures[]=$label;}
 function costSnapshot():array{global $pdo;$all=[];foreach($pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN) as $t)$all[$t]=hash('sha256',serialize($pdo->query('SELECT * FROM `'.$t.'` ORDER BY 1')->fetchAll()));return $all;}
@@ -52,19 +52,40 @@ try{
     $before=costSnapshot();$failed=false;try{$pdo->beginTransaction();material_cost_seed($pdo,[1=>1]);$pdo->commit();}catch(Throwable){if($pdo->inTransaction())$pdo->rollBack();$failed=true;}costCheck($failed&&costSnapshot()===$before,'Inicializacao nao pode ser repetida');
     foreach(['source/src','source/public/assets/js','source/public/assets/css','source/config','sessions'] as $dir)mkdir($folder.'/'.$dir,0700,true);
     foreach(['src','public'] as $dir)foreach(glob(dirname(__DIR__).'/'.$dir.'/*.php') as $file)copy($file,$folder.'/source/'.$dir.'/'.basename($file));
+    if($statusSuite){
+        $pdo->exec("UPDATE tickets SET closed_at=occurred_at,status_changed_at=occurred_at WHERE id=1;
+INSERT INTO clients(id,name,status,has_contract,due_day,monthly_fee,extra_visit_fee) VALUES(5,'Cliente horario legado ficticio','ativo',1,20,120,35);
+INSERT INTO receivables(id,client_id,competence,cycle_start,cycle_end,due_date,monthly_fee,extra_visits_amount,total_amount) VALUES(5,5,'2026-11','2026-10-16','2026-11-15','2026-11-20',120,35,155);
+INSERT INTO tickets(ticket_number,client_id,occurred_at,request_text,service_type,status) VALUES('LEGADO-HORA-TARDE',5,'2026-11-10 16:00:00','Legado tarde','presencial','fechado')");$legacyLater=(int)$pdo->lastInsertId();
+        $pdo->exec("INSERT INTO tickets(ticket_number,client_id,occurred_at,request_text,service_type,status) VALUES('LEGADO-HORA-CEDO',5,'2026-11-10 09:00:00','Legado cedo','presencial','fechado')");$legacyEarlier=(int)$pdo->lastInsertId();$beforeStatus=costSnapshot();
+        $statusActivation=$folder.'/status-activation';mkdir($statusActivation);$statusMigration=dirname(__DIR__).'/tools/ticket-status-migration.php';
+        $runStatusMigration=static function(string $mode)use($statusMigration,$statusActivation){$child=proc_open([PHP_BINARY,$statusMigration,$mode,$statusActivation,'unused-test-root','--test'],[0=>['pipe','r'],1=>['file',$statusActivation.'/'.$mode.'-out.log','a'],2=>['file',$statusActivation.'/'.$mode.'-err.log','a']],$pipes,null,getenv(),['bypass_shell'=>true,'create_new_console'=>false]);fclose($pipes[0]);return $child;};
+        $child=$runStatusMigration('antes');if(proc_close($child)!==0)throw new RuntimeException('Baseline de status falhou.');$child=$runStatusMigration('preparar');
+        for($i=0;$i<100&&!file_exists($statusActivation.'/activation-ready');$i++)usleep(100000);if(!file_exists($statusActivation.'/activation-ready'))throw new RuntimeException('Migracao de status nao ficou pronta.');
+        $probe->exec('SET innodb_lock_wait_timeout=1');$probe->beginTransaction();$waited=false;try{$probe->query('SELECT id FROM tickets WHERE id=1 FOR UPDATE')->fetchColumn();}catch(PDOException $e){$waited=($e->errorInfo[1]??null)===1205;}finally{$probe->rollBack();}
+        costCheck($waited,'Ativacao de status bloqueia chamados ate o codigo ficar pronto');
+        $q=$probe->prepare('SELECT GET_LOCK(?,0)');$q->execute(['helpdesk_finance_'.sha1($database)]);costCheck((int)$q->fetchColumn()===0,'Ativacao de status protege financeiro concorrente');
+        file_put_contents($statusActivation.'/activate','code-ready');if(proc_close($child)!==0)throw new RuntimeException('Ativacao controlada de status falhou.');$child=$runStatusMigration('depois');if(proc_close($child)!==0)throw new RuntimeException('Preservacao de status falhou.');
+        $afterStatus=costSnapshot();foreach($beforeStatus as $t=>$hash)costCheck($afterStatus[$t]===$hash,'Migracao de status preserva '.$t);
+    }
+    else{$statusPath=$folder.'/source/src/ticket_status.php';$statusSource=str_replace('function ticket_status_active():bool { return true; }','function ticket_status_active():bool { return false; }',file_get_contents($statusPath),$statusChanges);if($statusChanges!==1)throw new RuntimeException('Adapter legado de datas nao isolado.');file_put_contents($statusPath,$statusSource);}
     foreach(['js','css'] as $kind)foreach(glob(dirname(__DIR__).'/public/assets/'.$kind.'/*') as $file)if(is_file($file))copy($file,$folder.'/source/public/assets/'.$kind.'/'.basename($file));
     $guard=$folder.'/source/src/ticket_monthly_lock.php';$clock=str_replace("return new DateTimeImmutable('today');","return new DateTimeImmutable('2026-11-18');",file_get_contents($guard),$n);if($n!==1)throw new RuntimeException('Relogio nao isolado.');file_put_contents($guard,$clock);
     file_put_contents($folder.'/source/config/config.php','<?php return '.var_export(['app_name'=>'Teste de origens','base_url'=>'','db'=>['host'=>'127.0.0.1','port'=>13308,'name'=>$database,'charset'=>'utf8mb4','user'=>'root','pass'=>'']],true).';');
     session_save_path($folder.'/sessions');$cookies=[];foreach(['admin','financeiro','tecnico'] as $i=>$role){$sid='costtest'.bin2hex(random_bytes(10));session_id($sid);session_start();$_SESSION=['user'=>['id'=>$i+1,'name'=>'Pessoa ficticia','role'=>$role],'csrf'=>'cost-test-csrf'];session_write_close();$cookies[$role]='PHPSESSID='.$sid;}
     $sock=stream_socket_server('tcp://127.0.0.1:0');$address=stream_socket_get_name($sock,false);fclose($sock);$port=(int)substr(strrchr($address,':'),1);$env=getenv();$env['HELPDESK_FINANCIAL_SESSIONS']=$folder.'/sessions';
     $http=proc_open([PHP_BINARY,'-S','127.0.0.1:'.$port,'-t',$folder.'/source/public',__DIR__.'/purchase-payables-mysql-router.php'],[0=>['pipe','r'],1=>['file',$folder.'/http.log','a'],2=>['file',$folder.'/http.log','a']],$pipes,null,$env,['bypass_shell'=>true,'create_new_console'=>false]);fclose($pipes[0]);usleep(500000);
-    require __DIR__.'/material-costs-cases.php';
+    require __DIR__.($statusSuite?'/ticket-status-cases.php':'/material-costs-cases.php');
     foreach($pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN) as $t)foreach($pdo->query('CHECK TABLE `'.$t.'`') as $r)costCheck($r['Msg_type']!=='error','Integridade '.$t);
     $dump=$folder.'/costs-synthetic.sql';
     $process=proc_open(['C:/xampp/mysql/bin/mysqldump.exe','--no-defaults','--host=127.0.0.1','--port=13308','--user=root','--single-transaction','--hex-blob','--result-file='.$dump,$database],[0=>['pipe','r'],1=>['file',$folder.'/dump-out.log','a'],2=>['file',$folder.'/dump-err.log','a']],$pipes);fclose($pipes[0]);if(proc_close($process)!==0)throw new RuntimeException('Dump de teste falhou.');
     $restore=$database.'_restored';$pdo->exec('CREATE DATABASE '.$restore);
     $process=proc_open(['C:/xampp/mysql/bin/mysql.exe','--no-defaults','--host=127.0.0.1','--port=13308','--user=root','--database='.$restore],[0=>['file',$dump,'r'],1=>['file',$folder.'/restore-out.log','a'],2=>['file',$folder.'/restore-err.log','a']],$pipes);if(proc_close($process)!==0)throw new RuntimeException('Restauracao de teste falhou.');
     $before=costSnapshot();$pdo->exec('USE '.$restore);costCheck(costSnapshot()===$before,'Restauracao completa conserva todos os registros de custo, financeiro, documentos e estoque');$pdo->exec('USE '.$database);
-    $report=['checks'=>$checks,'failures'=>$failures,'scope'=>'MariaDB descartavel, esquema real, HTTP real com custos ativos, dados ficticios, nenhuma conexao de producao'];file_put_contents($folder.'/resultado-origens.json',json_encode($report,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE));echo json_encode($report,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE).PHP_EOL;
+    $report=['checks'=>$checks,'failures'=>$failures,'scope'=>$statusSuite?'HTTP real, datas de status e custos ativos, banco sintetico, rollback e restauracao':'Regressao de custos ativos, datas novas desativadas somente na copia das fixtures legadas'];file_put_contents($folder.($statusSuite?'/resultado-status.json':'/resultado-origens.json'),json_encode($report,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE));echo json_encode($report,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE).PHP_EOL;
+    if($statusSuite&&in_array('--serve',$argv,true)){
+        echo json_encode(['preview_url'=>'http://127.0.0.1:'.$port.'/__test_login','stop_file'=>$folder.'/stop','scope'=>'Somente dados ficticios']).PHP_EOL;flush();
+        $deadline=time()+180;while(!file_exists($folder.'/stop')&&time()<$deadline)usleep(100000);
+    }
 }finally{if($pdo->inTransaction())$pdo->rollBack();if(is_resource($http)){proc_terminate($http);proc_close($http);}$pdo->exec('SHUTDOWN');}
 exit($failures?1:0);

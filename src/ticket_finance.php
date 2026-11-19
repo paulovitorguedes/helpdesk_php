@@ -53,8 +53,9 @@ function finance_account(PDO $pdo,int $id,bool $lock=false):?array
 /** Actual membership in the current financial model, including free visits and installment billing. */
 function finance_account_ticket_ids(PDO $pdo,array $r):array
 {
+    $dateSql=ticket_financial_date_sql('t');
     $c=$pdo->prepare('SELECT has_contract FROM clients WHERE id=?');$c->execute([(int)$r['client_id']]);$contract=(int)$c->fetchColumn();
-    $s=$pdo->prepare("SELECT t.id FROM tickets t WHERE t.client_id=? AND t.deleted_at IS NULL AND t.status IN ('fechado','solucionado') AND (EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.receivable_id=?) OR (DATE(t.occurred_at) BETWEEN ? AND ? AND ((?=1 AND t.service_type='presencial') OR NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id) OR ((t.billed_at IS NULL OR t.receivable_id=?) AND ((t.service_charged=1 AND t.service_amount>0 AND NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.charge_type='servico')) OR (EXISTS(SELECT 1 FROM ticket_materials tm WHERE tm.ticket_id=t.id AND tm.total_price>0) AND NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.charge_type='materiais'))))))) ORDER BY t.id");
+    $s=$pdo->prepare("SELECT t.id FROM tickets t WHERE t.client_id=? AND t.deleted_at IS NULL AND t.status IN ('fechado','solucionado') AND (EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.receivable_id=?) OR ({$dateSql} BETWEEN ? AND ? AND ((?=1 AND t.service_type='presencial') OR NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id) OR ((t.billed_at IS NULL OR t.receivable_id=?) AND ((t.service_charged=1 AND t.service_amount>0 AND NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.charge_type='servico')) OR (EXISTS(SELECT 1 FROM ticket_materials tm WHERE tm.ticket_id=t.id AND tm.total_price>0) AND NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.charge_type='materiais'))))))) ORDER BY t.id");
     $s->execute([(int)$r['client_id'],(int)$r['id'],$r['cycle_start'],$r['cycle_end'],$contract,(int)$r['id']]);return array_map('intval',$s->fetchAll(PDO::FETCH_COLUMN));
 }
 function finance_observe_settlement(PDO $pdo,int $accountId):void
@@ -88,8 +89,9 @@ function finance_ticket_locked(PDO $pdo,int $ticket):bool
 }
 function finance_visit_prices(PDO $pdo,array $r):array
 {
+    $dateSql=ticket_financial_date_sql('tickets');$visitOrderSql=ticket_visit_order_sql('tickets');
     $s=$pdo->prepare('SELECT has_contract,extra_visit_fee FROM clients WHERE id=?');$s->execute([(int)$r['client_id']]);$c=$s->fetch(PDO::FETCH_ASSOC);
-    $s=$pdo->prepare("SELECT id FROM tickets WHERE client_id=? AND DATE(occurred_at) BETWEEN ? AND ? AND deleted_at IS NULL AND status IN ('fechado','solucionado') AND service_type='presencial' ORDER BY occurred_at,id");$s->execute([(int)$r['client_id'],$r['cycle_start'],$r['cycle_end']]);
+    $s=$pdo->prepare("SELECT id FROM tickets WHERE client_id=? AND {$dateSql} BETWEEN ? AND ? AND deleted_at IS NULL AND status IN ('fechado','solucionado') AND service_type='presencial' ORDER BY {$dateSql},{$visitOrderSql}");$s->execute([(int)$r['client_id'],$r['cycle_start'],$r['cycle_end']]);
     $prices=[];$first=true;foreach($s->fetchAll(PDO::FETCH_COLUMN) as $id){$prices[(int)$id]=!empty($c['has_contract'])&&!$first?finance_cents($c['extra_visit_fee']):0;$first=false;}return $prices;
 }
 function finance_prepare_ticket(PDO $pdo,int $ticket,int $newClient):array
@@ -120,7 +122,7 @@ function finance_preserve_due_dates(array $plan,array $old):array
 function finance_save_plans(PDO $pdo,int $ticket,array $plans,array $ctx,bool $preserveDates):void
 {
     $s=$pdo->prepare('SELECT client_id,status FROM tickets WHERE id=?');$s->execute([$ticket]);$t=$s->fetch(PDO::FETCH_ASSOC);$billable=in_array($t['status'],['fechado','solucionado'],true);
-    if($billable){$s=$pdo->prepare('SELECT * FROM receivables WHERE client_id=? AND DATE((SELECT occurred_at FROM tickets WHERE id=?)) BETWEEN cycle_start AND cycle_end');$s->execute([(int)$t['client_id'],$ticket]);foreach($s->fetchAll(PDO::FETCH_ASSOC) as $r)finance_assert_open($r);}
+    if($billable){$s=$pdo->prepare('SELECT occurred_at FROM tickets WHERE id=?');$s->execute([$ticket]);$date=ticket_financial_reference($pdo,$ticket,(string)$s->fetchColumn());$s=$pdo->prepare('SELECT * FROM receivables WHERE client_id=? AND ? BETWEEN cycle_start AND cycle_end');$s->execute([(int)$t['client_id'],$date]);foreach($s->fetchAll(PDO::FETCH_ASSOC) as $r)finance_assert_open($r);}
     foreach(['servico','materiais'] as $type){
         $old=$ctx['schedules'][$type]??[];$plan=$plans[$type]??[];
         if($preserveDates)$plan=finance_preserve_due_dates($plan,$old);
@@ -145,12 +147,13 @@ function finance_save_plans(PDO $pdo,int $ticket,array $plans,array $ctx,bool $p
 /** Read-only projection of the existing billing rules; no dates or historical charges are reconstructed. */
 function finance_components(PDO $pdo,array $r):array
 {
+    $dateSql=ticket_financial_date_sql('t');
     $totals=['servico'=>0,'materiais'=>0];
     $s=$pdo->prepare("SELECT b.charge_type,b.amount FROM ticket_billing_installments b JOIN tickets t ON t.id=b.ticket_id WHERE t.client_id=? AND t.deleted_at IS NULL AND t.status IN ('fechado','solucionado') AND SUBSTR(b.due_date,1,7)=? AND (b.receivable_id IS NULL OR b.receivable_id=?)");$s->execute([(int)$r['client_id'],$r['competence'],(int)$r['id']]);
     foreach($s->fetchAll(PDO::FETCH_ASSOC) as $b)$totals[$b['charge_type']]+=finance_cents($b['amount']);
-    $s=$pdo->prepare("SELECT t.id,t.service_charged,t.service_amount FROM tickets t WHERE t.client_id=? AND DATE(t.occurred_at) BETWEEN ? AND ? AND t.deleted_at IS NULL AND t.status IN ('fechado','solucionado') AND (t.billed_at IS NULL OR t.receivable_id=?) AND NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.charge_type='servico')");$s->execute([(int)$r['client_id'],$r['cycle_start'],$r['cycle_end'],(int)$r['id']]);
+    $s=$pdo->prepare("SELECT t.id,t.service_charged,t.service_amount FROM tickets t WHERE t.client_id=? AND {$dateSql} BETWEEN ? AND ? AND t.deleted_at IS NULL AND t.status IN ('fechado','solucionado') AND (t.billed_at IS NULL OR t.receivable_id=?) AND NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.charge_type='servico')");$s->execute([(int)$r['client_id'],$r['cycle_start'],$r['cycle_end'],(int)$r['id']]);
     foreach($s->fetchAll(PDO::FETCH_ASSOC) as $t)if($t['service_charged'])$totals['servico']+=finance_cents($t['service_amount']);
-    $s=$pdo->prepare("SELECT tm.total_price FROM ticket_materials tm JOIN tickets t ON t.id=tm.ticket_id WHERE t.client_id=? AND DATE(t.occurred_at) BETWEEN ? AND ? AND t.deleted_at IS NULL AND t.status IN ('fechado','solucionado') AND (t.billed_at IS NULL OR t.receivable_id=?) AND NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.charge_type='materiais')");$s->execute([(int)$r['client_id'],$r['cycle_start'],$r['cycle_end'],(int)$r['id']]);
+    $s=$pdo->prepare("SELECT tm.total_price FROM ticket_materials tm JOIN tickets t ON t.id=tm.ticket_id WHERE t.client_id=? AND {$dateSql} BETWEEN ? AND ? AND t.deleted_at IS NULL AND t.status IN ('fechado','solucionado') AND (t.billed_at IS NULL OR t.receivable_id=?) AND NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.charge_type='materiais')");$s->execute([(int)$r['client_id'],$r['cycle_start'],$r['cycle_end'],(int)$r['id']]);
     foreach($s->fetchAll(PDO::FETCH_COLUMN) as $amount)$totals['materiais']+=finance_cents($amount);
     $totals['visitas']=array_sum(finance_visit_prices($pdo,$r));return $totals;
 }

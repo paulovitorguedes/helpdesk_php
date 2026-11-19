@@ -3,7 +3,7 @@ if(PHP_SAPI!=='cli'||getenv('HELPDESK_MATERIAL_MYSQL_TEST_PORT')!=='13308')exit(
 require dirname(__DIR__).'/src/ticket_billing_integrity.php';
 $helperRoot=getenv('HELPDESK_MATERIAL_MYSQL_TEST_FOLDER').'/finance-clock-source';mkdir($helperRoot,0700,true);
 $clock=file_get_contents(dirname(__DIR__).'/src/ticket_monthly_lock.php');$clock=str_replace("return new DateTimeImmutable('today');","return new DateTimeImmutable('2026-11-06');",$clock,$clockCount);if($clockCount!==1)throw new RuntimeException('Relogio de teste nao isolado.');
-file_put_contents($helperRoot.'/ticket_monthly_lock.php',$clock);copy(dirname(__DIR__).'/src/ticket_finance.php',$helperRoot.'/ticket_finance.php');require $helperRoot.'/ticket_finance.php';
+file_put_contents($helperRoot.'/ticket_monthly_lock.php',$clock);copy(dirname(__DIR__).'/src/ticket_status.php',$helperRoot.'/ticket_status.php');copy(dirname(__DIR__).'/src/ticket_finance.php',$helperRoot.'/ticket_finance.php');require $helperRoot.'/ticket_finance.php';
 $source=file_get_contents(dirname(__DIR__).'/public/receivables.php');$a=strpos($source,'function validDate(');$b=strpos($source,'$today =',$a);
 if($a===false||$b===false)throw new RuntimeException('Funcoes de recebiveis nao localizadas.');
 define('FINANCIAL_START_COMPETENCE','2026-09');eval(substr($source,$a,$b-$a));
@@ -13,6 +13,7 @@ $checks=0;$failures=[];$check=static function(bool $ok,string $label)use(&$check
 $p=new PDO('mysql:host=127.0.0.1;port=13308;charset=utf8mb4','root','',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
 try{
     $p->exec('CREATE DATABASE ssd_receivable_test');$p->exec('USE ssd_receivable_test');$p->exec(file_get_contents(__DIR__.'/fixtures/purchase-integration-base.sql'));$p->exec(file_get_contents(dirname(__DIR__).'/sql/migrations/20261118_ticket_financial_locks.sql'));
+    $p->exec(file_get_contents(dirname(__DIR__).'/sql/migrations/20261118_ticket_status_events.sql'));
     $p->exec("INSERT INTO clients(id,name,has_contract,due_day,monthly_fee,extra_visit_fee) VALUES(10,'A Cliente ficticio',1,20,350,35),(12,'B Cliente ficticio',1,20,350,35);
     INSERT INTO materials(id,description) VALUES(27,'SSD ficticio');
     INSERT INTO tickets(id,ticket_number,client_id,occurred_at,complainant,request_text,service_type,status,materials_sold) VALUES(51,'TESTE-01',12,'2026-11-01','Pessoa ficticia','Teste','presencial','fechado',0),(52,'TESTE-02',12,'2026-11-06','Pessoa ficticia','Teste','presencial','fechado',1);

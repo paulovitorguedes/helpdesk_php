@@ -1585,6 +1585,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     |--------------------------------------------------------------------------
     */
 
+    try {
+        $statusContext=ticket_status_resolve($pdo,$id,$status,$_POST['status_effective_date']??'',$occurredAt);
+    } catch(Throwable $error) {
+        flash('danger',$error->getMessage());
+        $statusErrorParams=[];if($returnQuery!=='')parse_str($returnQuery,$statusErrorParams);if($id)$statusErrorParams['edit']=$id;
+        redirect(base_url('tickets.php').($statusErrorParams?'?'.http_build_query($statusErrorParams):''));
+    }
+
     $serviceSchedule = [];
 
     if (
@@ -1597,7 +1605,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $serviceSchedule =
             buildBillingSchedule(
-                $occurredAt,
+                $statusContext['financial_date'],
                 $clientDueDay,
                 $amount,
                 $serviceInstallments,
@@ -1616,7 +1624,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $materialSchedule =
             buildBillingSchedule(
-                $occurredAt,
+                $statusContext['financial_date'],
                 $clientDueDay,
                 $newMaterialsAmount,
                 $materialInstallments,
@@ -1637,6 +1645,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $pdo->beginTransaction();
         $costMovementStart=(int)$pdo->query('SELECT COALESCE(MAX(id),0) FROM stock_movements')->fetchColumn();
         $financeContext=finance_prepare_ticket($pdo,$id,$client);
+        $confirmedStatus=ticket_status_resolve($pdo,$id,$status,$_POST['status_effective_date']??'',$occurredAt,true);
+        if($confirmedStatus['signature']!==$statusContext['signature'])throw new RuntimeException('O status mudou durante a edição. Reabra o chamado.');
+        $statusContext=$confirmedStatus;
 
         /*
         |--------------------------------------------------------------------------
@@ -1951,6 +1962,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             |--------------------------------------------------------------------------
             */
 
+            ticket_status_save($pdo,$ticketId,$status,$statusContext,(int)auth_user()['id']);
             material_cost_process_movements($pdo,$ticketId,$costMovementStart);
             finance_save_plans($pdo,$ticketId,['servico'=>$serviceSchedule,'materiais'=>$materialSchedule],$financeContext,false);
             finance_finish_ticket($pdo,$financeContext);
@@ -2655,7 +2667,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         |--------------------------------------------------------------------------
         */
 
-        $preserveDates=$financeContext['old'] && (int)$financeContext['old']['client_id']===$client && substr($financeContext['old']['occurred_at'],0,10)===substr($occurredAt,0,10);
+        $preserveDates=$financeContext['old'] && (int)$financeContext['old']['client_id']===$client && !$statusContext['financial_date_changed'];
+        ticket_status_save($pdo,$id,$status,$statusContext,(int)auth_user()['id']);
         material_cost_process_movements($pdo,$id,$costMovementStart);
         finance_save_plans($pdo,$id,['servico'=>$serviceSchedule,'materiais'=>$materialSchedule],$financeContext,(bool)$preserveDates);
         finance_finish_ticket($pdo,$financeContext);
@@ -3339,6 +3352,7 @@ if ($editTicket && $ticketEditLockReason === null && ticket_locked($pdo, (int)$e
     $ticketEditLockReason = 'Chamado bloqueado por quitação. Somente Reclamante, Solicitação e Solução aplicada podem ser alterados.';
 }
 
+$editStatusEvent=$editTicket?ticket_status_current($pdo,(int)$editTicket['id']):null;
 render_header(
     'Chamados'
 );
@@ -3554,7 +3568,7 @@ render_header(
                     <div class="row">
 
 
-                        <div class="col">
+                        <div class="col-12 mb-2">
 
                             <label class="form-label">
                                 Tipo
@@ -3630,7 +3644,7 @@ render_header(
                         </div>
 
 
-                        <div class="col">
+                        <div class="col-6">
 
                             <label class="form-label">
                                 Status
@@ -3704,8 +3718,14 @@ render_header(
                             </select>
 
                         </div>
-
-
+                        <div class="col-6">
+                            <label class="form-label" for="statusEffectiveDate">Data do status</label>
+                            <input class="form-control" id="statusEffectiveDate" type="date" name="status_effective_date"
+                                value="<?= e($editStatusEvent['effective_date']??($editTicket?'':ticket_financial_today()->format('Y-m-d'))) ?>"
+                                data-status-date data-status-today="<?= e(ticket_financial_today()->format('Y-m-d')) ?>">
+                            <div class="form-text">Ao trocar o status sem informar data, usa o dia atual.</div>
+                            <?php if($editTicket&&!$editStatusEvent): ?><div class="form-text">Legado: data do último status sem confirmação. Editar outros campos não altera a competência.</div><?php endif; ?>
+                        </div>
                     </div>
 
 
@@ -4661,7 +4681,7 @@ render_header(
 
                             <th>Status</th>
 
-                            <th>Ações</th>
+                            <th>Última alteração de status</th>
 
                         </tr>
 
@@ -4688,18 +4708,16 @@ render_header(
                             $statusClass =
                                 $statusColors[$currentStatus]
                                 ?? 'secondary';
+                                $rowEditUrl=base_url('tickets.php').'?'.http_build_query(array_merge($currentListParams,['edit'=>(int)$row['id']]));
+                                $rowStatusEvent=ticket_status_current($pdo,(int)$row['id']);
 
                             ?>
 
 
-                            <tr>
-
-
+                            <tr data-ticket-edit="<?= e($rowEditUrl) ?>" tabindex="0" aria-label="<?= e('Editar chamado '.$row['ticket_number']) ?>" style="cursor:pointer">
                                 <td class="text-nowrap">
 
-                                    <?= e(
-                                        $row['ticket_number']
-                                    ) ?>
+                                    <a href="<?= e($rowEditUrl) ?>" class="text-decoration-none"><?= e($row['ticket_number']) ?></a>
 
                                 </td>
 
@@ -4793,31 +4811,14 @@ render_header(
 
 
                                 <td class="text-nowrap">
-
-                                    <a
-                                        href="<?= e(
-                                                    base_url('tickets.php')
-                                                        . '?'
-                                                        . http_build_query(
-                                                            array_merge(
-                                                                $currentListParams,
-                                                                [
-                                                                    'edit' => (int)$row['id']
-                                                                ]
-                                                            )
-                                                        )
-                                                ) ?>"
-                                        class="
-                                            btn
-                                            btn-sm
-                                            btn-outline-primary
-                                        ">
-
-                                        Editar
-
-                                    </a>
-
-                                </td>
+    <?php if($rowStatusEvent): ?>
+        <span title="<?= e('Informada por '.$rowStatusEvent['recorded_by_name'].'; registrada em '.(new DateTimeImmutable($rowStatusEvent['recorded_at_utc'],new DateTimeZone('UTC')))->setTimezone(new DateTimeZone('America/Sao_Paulo'))->format('d/m/Y H:i:s')) ?>"><?= e(date('d/m/Y',strtotime($rowStatusEvent['effective_date']))) ?></span>
+    <?php elseif(!empty($row['status_changed_at'])): ?>
+        <?= e(date('d/m/Y',strtotime($row['status_changed_at']))) ?><br><small class="text-secondary">Legado — sem confirmação</small>
+    <?php else: ?>
+        <span class="text-secondary">Não informada (legado)</span>
+    <?php endif; ?>
+</td>
 
 
                             </tr>
@@ -5606,4 +5607,5 @@ render_header(
 
 
 <script src="<?= e(base_url('assets/js/ticket-edit-lock.js') . '?v=' . filemtime(__DIR__ . '/assets/js/ticket-edit-lock.js')) ?>"></script>
+<script src="<?= e(base_url('assets/js/ticket-status.js').'?v='.filemtime(__DIR__.'/assets/js/ticket-status.js')) ?>"></script>
 <?php render_footer(); ?>

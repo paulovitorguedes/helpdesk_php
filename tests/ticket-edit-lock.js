@@ -5,7 +5,7 @@ const path = require('node:path');
 const controls = [
   ['csrf','hidden'],['id','hidden'],['return_query','hidden'],['complainant','text'],
   ['request_text','textarea'],['solution_text','textarea'],['client_id','select'],['occurred_at','date'],
-  ['status','select'],['service_amount','number'],['materials[0][quantity]','number'],
+  ['status','select'],['status_effective_date','date'],['service_amount','number'],['materials[0][quantity]','number'],
   ['materials[0][unit_price]','number'],['notes','textarea'],['addMaterial','button'],['save','submit']
 ].map(([name,type]) => ({name,type,disabled:false}));
 let handler;

@@ -49,6 +49,7 @@ try{
     $nfAfter=$fingerprint($pdo);unset($nfAfter['material_purchase_invoices'],$nfAfter['material_purchase_invoice_parts'],$nfAfter['ticket_financial_locks']);
     $check($nfBefore===$nfAfter,'Migracao NF preserva todas as tabelas existentes');
     $pdo->exec(file_get_contents(dirname(__DIR__).'/sql/migrations/20261118_material_cost_origins.sql'));
+    $pdo->exec(file_get_contents(dirname(__DIR__).'/sql/migrations/20261118_ticket_status_events.sql'));
     $check((int)$pdo->query('SELECT @@max_allowed_packet')->fetchColumn()===1048576,'Teste usa limite de pacote igual a producao: 1 MB');
     $pdo->beginTransaction();material_lock($pdo,1);
     $pdo->exec("INSERT INTO material_purchases(id,material_id,purchase_date,quantity,total_cost,unit_cost) VALUES(2,1,'2026-11-05',2,100,50);
@@ -88,6 +89,8 @@ try{
     foreach(['js','css'] as $kind)foreach(glob(dirname(__DIR__).'/public/assets/'.$kind.'/*') as $file)if(is_file($file))copy($file,$folder.'/source/public/assets/'.$kind.'/'.basename($file));
     $costPath=$folder.'/source/src/material_cost.php';$costSource=str_replace('function material_cost_active():bool { return true; }','function material_cost_active():bool { return false; }',file_get_contents($costPath),$costChanges);
     if($costChanges!==1)throw new RuntimeException('Adapter legado de custos nao isolado.');file_put_contents($costPath,$costSource);
+    $statusPath=$folder.'/source/src/ticket_status.php';$statusSource=str_replace('function ticket_status_active():bool { return true; }','function ticket_status_active():bool { return false; }',file_get_contents($statusPath),$statusChanges);
+    if($statusChanges!==1)throw new RuntimeException('Adapter legado de datas nao isolado.');file_put_contents($statusPath,$statusSource);
     $guardPath=$folder.'/source/src/ticket_monthly_lock.php';$guard=file_get_contents($guardPath);
     $guard=str_replace("return new DateTimeImmutable('today');","return new DateTimeImmutable('2026-10-21');",$guard,$clockChanges);
     if($clockChanges!==1)throw new RuntimeException('Relogio de teste nao isolado.');file_put_contents($guardPath,$guard);

@@ -5,6 +5,9 @@ require_once __DIR__ . '/../src/layout.php';
 require_page_access('receivable_report_wa.php');
 
 $pdo = db();
+require_once __DIR__.'/../src/ticket_status.php';
+$visitDateSql=ticket_financial_date_sql('tickets');$visitOrderSql=ticket_visit_order_sql('tickets');
+$visitStatusDateSql=ticket_status_effective_sql('tickets');
 
 $receivableId =
     (int)(
@@ -123,6 +126,8 @@ $stmt = $pdo->prepare("
     INNER JOIN tickets t
         ON t.id = tbi.ticket_id
     WHERE tbi.receivable_id = ?
+      AND t.status IN ('fechado','solucionado')
+      AND t.deleted_at IS NULL
       AND tbi.charge_type = 'servico'
     ORDER BY
         t.ticket_number,
@@ -154,6 +159,8 @@ $stmt = $pdo->prepare("
     INNER JOIN tickets t
         ON t.id = tbi.ticket_id
     WHERE tbi.receivable_id = ?
+      AND t.status IN ('fechado','solucionado')
+      AND t.deleted_at IS NULL
       AND tbi.charge_type = 'materiais'
     ORDER BY
         t.ticket_number,
@@ -213,14 +220,15 @@ foreach ($materialInstallments as $installment) {
 $stmt = $pdo->prepare("
     SELECT
         ticket_number,
-        occurred_at
+        occurred_at,
+        {$visitStatusDateSql} AS status_effective_date
     FROM tickets
     WHERE client_id = ?
-      AND DATE(occurred_at) BETWEEN ? AND ?
+      AND {$visitDateSql} BETWEEN ? AND ?
       AND deleted_at IS NULL
       AND status IN ('solucionado', 'fechado')
       AND service_type = 'presencial'
-    ORDER BY occurred_at, id
+    ORDER BY {$visitDateSql}, {$visitOrderSql}
 ");
 
 $stmt->execute([
@@ -249,6 +257,7 @@ if ($receivable['has_contract']) {
             $ticket['ticket_number'],
             'occurred_at' =>
             $ticket['occurred_at'],
+            'status_effective_date' => $ticket['status_effective_date'],
             'amount' =>
             (float)$receivable['extra_visit_fee']
         ];
@@ -468,6 +477,7 @@ if (!empty($chargedVisits)) {
 
         $lines[] =
             waDate($visit['occurred_at'])
+            . (!empty($visit['status_effective_date'])?' (status em '.waDate($visit['status_effective_date']).')':'')
             . ' - '
             . waMoney($visit['amount']);
     }

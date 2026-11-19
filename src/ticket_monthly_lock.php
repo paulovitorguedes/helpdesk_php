@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/ticket_status.php';
 
 function ticket_financial_today(): DateTimeImmutable
 {
@@ -36,9 +37,15 @@ function ticket_monthly_lock_reason(PDO $pdo, int $ticketId, ?DateTimeImmutable 
     if (!$rows && in_array($ticket['status'],['fechado','solucionado'],true)) {
         // Same membership used by the existing financial screen for visits without their own installments.
         $statement=$pdo->prepare('SELECT competence,closed_at FROM receivables WHERE client_id=? AND DATE(?) BETWEEN cycle_start AND cycle_end ORDER BY id'.$suffix);
-        $statement->execute([(int)$ticket['client_id'],$ticket['occurred_at']]);$cycles=$statement->fetchAll(PDO::FETCH_ASSOC);
-        if (count($cycles)!==1) return 'A competência deste chamado precisa de conferência antes de alterar dados financeiros ou materiais.';
-        $competences[]=(string)$cycles[0]['competence'];$closed=$cycles[0]['closed_at'] !== null;
+        $statement->execute([(int)$ticket['client_id'],ticket_financial_reference($pdo,$ticketId,$ticket['occurred_at'])]);$cycles=$statement->fetchAll(PDO::FETCH_ASSOC);
+        if (!$cycles && ($event=ticket_status_current($pdo,$ticketId))) {
+            // New, dated free tickets can be edited even before a zero-value account exists.
+            // The saved base competence is not inferred from any legacy opening date.
+            $competences[]=(string)$event['base_competence'];
+        } else {
+            if (count($cycles)!==1) return 'A competência deste chamado precisa de conferência antes de alterar dados financeiros ou materiais.';
+            $competences[]=(string)$cycles[0]['competence'];$closed=$cycles[0]['closed_at'] !== null;
+        }
     }
     foreach ($competences as $competence) {
         if (!preg_match('/^[1-9][0-9]{3}-(?:0[1-9]|1[0-2])$/D',$competence)) return 'A competência deste chamado precisa de conferência antes de alterar dados financeiros ou materiais.';

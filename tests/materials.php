@@ -19,6 +19,8 @@ foreach(['src','public'] as $folder) {
 $costPath=$root.'/source/src/material_cost.php';$costSource=str_replace('function material_cost_active():bool { return true; }','function material_cost_active():bool { return false; }',file_get_contents($costPath),$costChanges);
 if($costChanges!==1)throw new RuntimeException('Adapter legado de custos nao isolado.');file_put_contents($costPath,$costSource);
 // These pre-existing fixtures have no purchase origins. Active costing has its own MariaDB/HTTP suite.
+$statusPath=$root.'/source/src/ticket_status.php';$statusSource=str_replace('function ticket_status_active():bool { return true; }','function ticket_status_active():bool { return false; }',file_get_contents($statusPath),$statusChanges);
+if($statusChanges!==1)throw new RuntimeException('Adapter legado de datas nao isolado.');file_put_contents($statusPath,$statusSource);
 foreach(['js','css'] as $assetFolder){foreach(glob($application.'/public/assets/'.$assetFolder.'/*') as $asset){if(is_file($asset))copy($asset,$root.'/source/public/assets/'.$assetFolder.'/'.basename($asset));}}
 file_put_contents($root.'/source/config/config.php',"<?php return ['app_name'=>'Teste de Materiais','base_url'=>''];\n");
 $bootstrap=file_get_contents($root.'/source/src/bootstrap.php');
@@ -69,6 +71,9 @@ $pdo->exec("ALTER TABLE receivables ADD due_date TEXT; ALTER TABLE receivables A
 $pdo->exec("ALTER TABLE clients ADD monthly_fee NUMERIC NOT NULL DEFAULT 0; ALTER TABLE clients ADD extra_visit_fee NUMERIC NOT NULL DEFAULT 0");
 $pdo->exec(<<<'FINANCE_SQL'
 CREATE TABLE ticket_financial_locks(id INTEGER PRIMARY KEY AUTOINCREMENT,ticket_id INTEGER NOT NULL REFERENCES tickets(id),receivable_id INTEGER NOT NULL REFERENCES receivables(id),observed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,total_at_lock NUMERIC NOT NULL,paid_at_lock NUMERIC NOT NULL,discount_at_lock NUMERIC NOT NULL,released_at TEXT,release_reason TEXT,released_by INTEGER REFERENCES users(id),active_receivable_id INTEGER GENERATED ALWAYS AS(CASE WHEN released_at IS NULL THEN receivable_id ELSE NULL END) STORED,UNIQUE(ticket_id,active_receivable_id));
+CREATE TABLE ticket_status_events(id INTEGER PRIMARY KEY,ticket_id INTEGER,status TEXT,effective_date TEXT,recorded_at_utc TEXT,recorded_by INTEGER,recorded_by_name TEXT,event_type TEXT,UNIQUE(ticket_id,id));
+CREATE TABLE ticket_status_current(ticket_id INTEGER PRIMARY KEY,event_id INTEGER);
+CREATE TABLE ticket_status_legacy_reference(ticket_id INTEGER PRIMARY KEY,financial_reference_date TEXT,legacy_order_at TEXT,captured_at_utc TEXT);
 FINANCE_SQL
 );
 $financialBefore=json_encode([$pdo->query('SELECT * FROM receivables')->fetchAll(),$pdo->query('SELECT * FROM payables WHERE material_purchase_id IS NULL')->fetchAll()]);

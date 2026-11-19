@@ -299,6 +299,7 @@ function recalculate_cycle_current(
     string $start,
     string $end
 ): void {
+    $ticketDateSql=ticket_financial_date_sql('t');$visitDateSql=ticket_financial_date_sql('tickets');$visitOrderSql=ticket_visit_order_sql('tickets');
 
     /*
     |--------------------------------------------------------------------------
@@ -459,7 +460,7 @@ function recalculate_cycle_current(
                 t.service_amount
             FROM tickets t
             WHERE t.client_id = ?
-              AND DATE(t.occurred_at) BETWEEN ? AND ?
+              AND {$ticketDateSql} BETWEEN ? AND ?
               AND t.deleted_at IS NULL
               AND t.status IN ('solucionado', 'fechado')
               AND t.service_charged = 1
@@ -511,7 +512,7 @@ function recalculate_cycle_current(
                 ) AS materials_total
             FROM tickets t
             WHERE t.client_id = ?
-              AND DATE(t.occurred_at) BETWEEN ? AND ?
+              AND {$ticketDateSql} BETWEEN ? AND ?
               AND t.deleted_at IS NULL
               AND t.status IN ('solucionado', 'fechado')
               AND NOT EXISTS (
@@ -562,11 +563,11 @@ function recalculate_cycle_current(
                 occurred_at
             FROM tickets
             WHERE client_id = ?
-              AND DATE(occurred_at) BETWEEN ? AND ?
+              AND {$visitDateSql} BETWEEN ? AND ?
               AND deleted_at IS NULL
               AND status IN ('solucionado', 'fechado')
               AND service_type = 'presencial'
-            ORDER BY occurred_at, id
+            ORDER BY {$visitDateSql}, {$visitOrderSql}
         ");
 
         $stmt->execute([
@@ -2187,6 +2188,8 @@ $sql = "
             INNER JOIN tickets t
                 ON t.id = tbi.ticket_id
             WHERE tbi.receivable_id = r.id
+              AND t.status IN ('fechado','solucionado')
+              AND t.deleted_at IS NULL
         ) AS installment_info
 
     FROM receivables r
