@@ -3,7 +3,9 @@ if(PHP_SAPI!=='cli'||getenv('HELPDESK_MATERIAL_MYSQL_TEST_PORT')!=='13308')exit(
 require dirname(__DIR__).'/src/ticket_billing_integrity.php';
 $helperRoot=getenv('HELPDESK_MATERIAL_MYSQL_TEST_FOLDER').'/finance-clock-source';mkdir($helperRoot,0700,true);
 $clock=file_get_contents(dirname(__DIR__).'/src/ticket_monthly_lock.php');$clock=str_replace("return new DateTimeImmutable('today');","return new DateTimeImmutable('2026-11-06');",$clock,$clockCount);if($clockCount!==1)throw new RuntimeException('Relogio de teste nao isolado.');
-file_put_contents($helperRoot.'/ticket_monthly_lock.php',$clock);copy(dirname(__DIR__).'/src/ticket_status.php',$helperRoot.'/ticket_status.php');copy(dirname(__DIR__).'/src/ticket_finance.php',$helperRoot.'/ticket_finance.php');require $helperRoot.'/ticket_finance.php';
+file_put_contents($helperRoot.'/ticket_monthly_lock.php',$clock);copy(dirname(__DIR__).'/src/ticket_status.php',$helperRoot.'/ticket_status.php');copy(dirname(__DIR__).'/src/ticket_finance.php',$helperRoot.'/ticket_finance.php');copy(dirname(__DIR__).'/src/contract_billing.php',$helperRoot.'/contract_billing.php');
+$contractPath=$helperRoot.'/contract_billing.php';$contractSource=str_replace('function contract_billing_active():bool { return true; }','function contract_billing_active():bool { return false; }',file_get_contents($contractPath),$contractChanges);if($contractChanges!==1)throw new RuntimeException('Adapter contratual nao isolado.');file_put_contents($contractPath,$contractSource);
+require $helperRoot.'/ticket_finance.php';
 $source=file_get_contents(dirname(__DIR__).'/public/receivables.php');$a=strpos($source,'function validDate(');$b=strpos($source,'$today =',$a);
 if($a===false||$b===false)throw new RuntimeException('Funcoes de recebiveis nao localizadas.');
 define('FINANCIAL_START_COMPETENCE','2026-09');eval(substr($source,$a,$b-$a));

@@ -13,6 +13,9 @@ foreach (['src', 'public'] as $folder) {
         if (!copy($file, $root . '/source/' . $folder . '/' . basename($file))) throw new RuntimeException('Falha de copia.');
     }
 }
+// Legacy SQLite fixtures isolate form regression; the active contractual rules use MariaDB tests.
+$contractPath=$root.'/source/src/contract_billing.php';$contractSource=str_replace('function contract_billing_active():bool { return true; }','function contract_billing_active():bool { return false; }',file_get_contents($contractPath),$contractChanges);if($contractChanges!==1)throw new RuntimeException('Adapter contratual nao isolado.');file_put_contents($contractPath,$contractSource);
+$clientPath=$root.'/source/public/clients.php';file_put_contents($clientPath,str_replace(' FOR UPDATE','',file_get_contents($clientPath)));
 foreach (['js', 'css'] as $folder) {
     foreach (glob($application . '/public/assets/' . $folder . '/*') as $file) {
         if (is_file($file)) copy($file, $root . '/source/public/assets/' . $folder . '/' . basename($file));

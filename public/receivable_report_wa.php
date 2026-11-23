@@ -5,7 +5,7 @@ require_once __DIR__ . '/../src/layout.php';
 require_page_access('receivable_report_wa.php');
 
 $pdo = db();
-require_once __DIR__.'/../src/ticket_status.php';
+require_once __DIR__.'/../src/ticket_finance.php';
 $visitDateSql=ticket_financial_date_sql('tickets');$visitOrderSql=ticket_visit_order_sql('tickets');
 $visitStatusDateSql=ticket_status_effective_sql('tickets');
 
@@ -211,6 +211,11 @@ foreach ($materialInstallments as $installment) {
 }
 
 
+$contractSettings=contract_account_settings($pdo,$receivable);
+$receivable['has_contract']=$contractSettings['has_contract'];
+$receivable['extra_visit_fee']=$contractSettings['extra_visit_fee'];
+$contractVisitPrices=finance_visit_prices($pdo,$receivable);
+
 /*
 |--------------------------------------------------------------------------
 | VISITAS PRESENCIAIS COBRADAS
@@ -219,6 +224,7 @@ foreach ($materialInstallments as $installment) {
 
 $stmt = $pdo->prepare("
     SELECT
+        id,
         ticket_number,
         occurred_at,
         {$visitStatusDateSql} AS status_effective_date
@@ -240,29 +246,8 @@ $stmt->execute([
 $presentialTickets =
     $stmt->fetchAll();
 
-$chargedVisits = [];
-$freeVisitUsed = false;
-
-if ($receivable['has_contract']) {
-
-    foreach ($presentialTickets as $ticket) {
-
-        if (!$freeVisitUsed) {
-            $freeVisitUsed = true;
-            continue;
-        }
-
-        $chargedVisits[] = [
-            'ticket_number' =>
-            $ticket['ticket_number'],
-            'occurred_at' =>
-            $ticket['occurred_at'],
-            'status_effective_date' => $ticket['status_effective_date'],
-            'amount' =>
-            (float)$receivable['extra_visit_fee']
-        ];
-    }
-}
+$chargedVisits=[];
+foreach($presentialTickets as $ticket){$amount=($contractVisitPrices[(int)$ticket['id']]??0)/100;if($amount<=0)continue;$chargedVisits[]=['ticket_number'=>$ticket['ticket_number'],'occurred_at'=>$ticket['occurred_at'],'status_effective_date'=>$ticket['status_effective_date'],'amount'=>$amount];}
 
 
 /*

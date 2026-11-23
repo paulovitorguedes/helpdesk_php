@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/ticket_monthly_lock.php';
+require_once __DIR__.'/contract_billing.php';
 
 function finance_cents(mixed $value): int
 {
@@ -63,6 +64,7 @@ function finance_observe_settlement(PDO $pdo,int $accountId):void
     if(!$pdo->inTransaction())throw new LogicException('Registro de quitação exige transação.');
     $r=finance_account($pdo,$accountId,true);if(!$r||!finance_is_settled($r))return;
     if($r['competence']<ticket_financial_today()->format('Y-m'))return; // The monthly lock already protects historical calls.
+    contract_preserve_settled_visits($pdo,$r,finance_visit_prices($pdo,$r));
     $find=$pdo->prepare('SELECT id FROM ticket_financial_locks WHERE ticket_id=? AND receivable_id=? AND released_at IS NULL');
     $insert=$pdo->prepare('INSERT INTO ticket_financial_locks(ticket_id,receivable_id,total_at_lock,paid_at_lock,discount_at_lock) VALUES(?,?,?,?,?)');
     foreach(finance_account_ticket_ids($pdo,$r) as $ticket){
@@ -76,6 +78,7 @@ function finance_release_after_reversal(PDO $pdo,int $accountId,string $reason,?
     $r=finance_account($pdo,$accountId,true);if(!$r)throw new RuntimeException('Conta não encontrada.');finance_assert_open($r);
     if(finance_is_settled($r))return;
     $s=$pdo->prepare('UPDATE ticket_financial_locks SET released_at=CURRENT_TIMESTAMP,release_reason=?,released_by=? WHERE receivable_id=? AND released_at IS NULL');$s->execute([$reason,$author,$accountId]);
+    if(contract_billing_active()){$s=$pdo->prepare('UPDATE contract_billing_accounts SET monthly_locked=0 WHERE receivable_id=?');$s->execute([$accountId]);$s=$pdo->prepare('DELETE FROM contract_billing_visit_prices WHERE receivable_id=?');$s->execute([$accountId]);}
 }
 function finance_ticket_locked(PDO $pdo,int $ticket):bool
 {
@@ -87,12 +90,13 @@ function finance_ticket_locked(PDO $pdo,int $ticket):bool
     foreach($s->fetchAll(PDO::FETCH_ASSOC) as $r)if(finance_is_settled($r)&&in_array($ticket,finance_account_ticket_ids($pdo,$r),true))return true;
     return false;
 }
-function finance_visit_prices(PDO $pdo,array $r):array
+function finance_visit_prices(PDO $pdo,array $r,?array $settings=null):array
 {
     $dateSql=ticket_financial_date_sql('tickets');$visitOrderSql=ticket_visit_order_sql('tickets');
-    $s=$pdo->prepare('SELECT has_contract,extra_visit_fee FROM clients WHERE id=?');$s->execute([(int)$r['client_id']]);$c=$s->fetch(PDO::FETCH_ASSOC);
+    if($settings!==null)$c=$settings;else{$s=$pdo->prepare('SELECT has_contract,extra_visit_fee FROM clients WHERE id=?');$s->execute([(int)$r['client_id']]);$c=$s->fetch(PDO::FETCH_ASSOC);}
+    $protected=[];if(contract_billing_active()){$freeze=$r['closed_at']!==null||$r['competence']<ticket_financial_today()->format('Y-m')||finance_is_settled($r);$filter=$freeze?'':' AND EXISTS(SELECT 1 FROM ticket_financial_locks l WHERE l.receivable_id=p.receivable_id AND l.ticket_id=p.ticket_id AND l.released_at IS NULL)';$s=$pdo->prepare('SELECT p.ticket_id,p.amount FROM contract_billing_visit_prices p WHERE p.receivable_id=?'.$filter);$s->execute([(int)$r['id']]);foreach($s->fetchAll(PDO::FETCH_ASSOC) as $p)$protected[(int)$p['ticket_id']]=finance_cents($p['amount']);}
     $s=$pdo->prepare("SELECT id FROM tickets WHERE client_id=? AND {$dateSql} BETWEEN ? AND ? AND deleted_at IS NULL AND status IN ('fechado','solucionado') AND service_type='presencial' ORDER BY {$dateSql},{$visitOrderSql}");$s->execute([(int)$r['client_id'],$r['cycle_start'],$r['cycle_end']]);
-    $prices=[];$first=true;foreach($s->fetchAll(PDO::FETCH_COLUMN) as $id){$prices[(int)$id]=!empty($c['has_contract'])&&!$first?finance_cents($c['extra_visit_fee']):0;$first=false;}return $prices;
+    $prices=[];$first=true;foreach($s->fetchAll(PDO::FETCH_COLUMN) as $id){$prices[(int)$id]=$protected[(int)$id]??(!empty($c['has_contract'])&&!$first?finance_cents($c['extra_visit_fee']):0);$first=false;}return $prices;
 }
 function finance_prepare_ticket(PDO $pdo,int $ticket,int $newClient):array
 {

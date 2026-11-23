@@ -4,6 +4,7 @@ require_once __DIR__ . '/../src/layout.php';
 
 require_page_access('clients.php');
 require_once __DIR__ . '/../src/client_form.php';
+require_once __DIR__ . '/../src/ticket_finance.php';
 
 $pdo = db();
 
@@ -344,6 +345,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     |--------------------------------------------------------------------------
     */
 
+    $contractGate=false;
+    try {
+        $contractGate=finance_gate_enter($pdo);$pdo->beginTransaction();
+        if($id){$lock=$pdo->prepare('SELECT * FROM clients WHERE id=? AND deleted_at IS NULL FOR UPDATE');$lock->execute([$id]);$lockedClient=$lock->fetch(PDO::FETCH_ASSOC);if(!$lockedClient||$lockedClient!==$existingClient)throw new RuntimeException('O cadastro mudou durante a edição. Reabra o formulário antes de salvar.');}
     if ($id) {
 
         $stmt = $pdo->prepare("
@@ -372,10 +377,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         ]);
 
 
-        flash(
-            'success',
-            'Cliente atualizado com sucesso.'
-        );
+
 
 
         /*
@@ -424,13 +426,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         );
 
 
-        flash(
-            'success',
-            'Cliente adicionado com sucesso.'
-        );
+
     }
 
 
+        $savedId=$id?:((int)$pdo->lastInsertId());
+        $afterContract=['status'=>$status,'has_contract'=>$hasContract,'due_day'=>$dueDay,'monthly_fee'=>$monthlyFee,'extra_visit_fee'=>$extraVisitFee];
+        contract_record_change($pdo,$savedId,$existingClient,$afterContract,(int)auth_user()['id']);
+        $pdo->commit();
+    }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();flash('danger',$e->getMessage());redirect(base_url($id?'clients.php?edit='.$id:'clients.php'));}
+    finally{finance_gate_leave($pdo,$contractGate);}
+    flash('success',$id?'Cliente atualizado com sucesso.':'Cliente adicionado com sucesso.');
     unset($_SESSION['client_form_input']);
 
     redirect(
@@ -954,6 +960,8 @@ render_header(
 
                     <div id="contract-toggle-error" class="alert alert-warning" role="alert" hidden></div>
                     <div id="contract-fields" <?= empty($edit['has_contract']) ? 'hidden' : '' ?>>
+                        <?php $contractFirst=(!empty($edit['id'])&&contract_billing_active())?(contract_state($pdo,(int)$edit['id'])['first_competence']??null):null; ?>
+                        <?php if($contractFirst): ?><p class="form-text">Primeira mensalidade: <?= e(substr($contractFirst,5,2).'/'.substr($contractFirst,0,4)) ?></p><?php endif; ?>
                         <!-- ====================================================
                          MENSALIDADE + VISITA
                     ===================================================== -->

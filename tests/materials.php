@@ -15,6 +15,8 @@ foreach(['src','public'] as $folder) {
         if(!copy($file,$root.'/source/'.$folder.'/'.basename($file))) throw new RuntimeException('Falha de copia.');
     }
 }
+
+$contractPath=$root.'/source/src'.'/contract_billing.php';$contractSource=str_replace('function contract_billing_active():bool { return true; }','function contract_billing_active():bool { return false; }',file_get_contents($contractPath),$contractChanges);if($contractChanges!==1)throw new RuntimeException('Adapter contratual nao isolado.');file_put_contents($contractPath,$contractSource);
 // Nunca ler/copiar config/config.php ou conectar no servidor/banco reais.
 $costPath=$root.'/source/src/material_cost.php';$costSource=str_replace('function material_cost_active():bool { return true; }','function material_cost_active():bool { return false; }',file_get_contents($costPath),$costChanges);
 if($costChanges!==1)throw new RuntimeException('Adapter legado de custos nao isolado.');file_put_contents($costPath,$costSource);

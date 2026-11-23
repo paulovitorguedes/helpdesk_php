@@ -87,6 +87,8 @@ try{
     foreach(['source/src','source/public/assets/js','source/public/assets/css','source/config','sessions'] as $dir)mkdir($folder.'/'.$dir,0700,true);
     foreach(['src','public'] as $dir)foreach(glob(dirname(__DIR__).'/'.$dir.'/*.php') as $file)copy($file,$folder.'/source/'.$dir.'/'.basename($file));
     foreach(['js','css'] as $kind)foreach(glob(dirname(__DIR__).'/public/assets/'.$kind.'/*') as $file)if(is_file($file))copy($file,$folder.'/source/public/assets/'.$kind.'/'.basename($file));
+
+$contractPath=$folder.'/source/src'.'/contract_billing.php';$contractSource=str_replace('function contract_billing_active():bool { return true; }','function contract_billing_active():bool { return false; }',file_get_contents($contractPath),$contractChanges);if($contractChanges!==1)throw new RuntimeException('Adapter contratual nao isolado.');file_put_contents($contractPath,$contractSource);
     $costPath=$folder.'/source/src/material_cost.php';$costSource=str_replace('function material_cost_active():bool { return true; }','function material_cost_active():bool { return false; }',file_get_contents($costPath),$costChanges);
     if($costChanges!==1)throw new RuntimeException('Adapter legado de custos nao isolado.');file_put_contents($costPath,$costSource);
     $statusPath=$folder.'/source/src/ticket_status.php';$statusSource=str_replace('function ticket_status_active():bool { return true; }','function ticket_status_active():bool { return false; }',file_get_contents($statusPath),$statusChanges);

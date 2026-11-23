@@ -322,17 +322,20 @@ function recalculate_cycle_current(
     |--------------------------------------------------------------------------
     */
 
+    $contractClientFilter=contract_billing_active()?"(status = 'ativo' OR EXISTS(SELECT 1 FROM contract_billing_states cs WHERE cs.client_id=clients.id AND cs.last_competence IS NOT NULL))":"status = 'ativo'";
     $clients =
         $pdo->query("
             SELECT *
             FROM clients
             WHERE deleted_at IS NULL
-              AND status = 'ativo'
+              AND {$contractClientFilter}
             ORDER BY name
         ")->fetchAll();
 
 
+    $originalStart=$start;$originalEnd=$end;
     foreach ($clients as $client) {
+        $start=$originalStart;$end=$originalEnd;
 
         /*
         |--------------------------------------------------------------------------
@@ -366,10 +369,9 @@ function recalculate_cycle_current(
         |
         */
 
-        $monthly =
-            $client['has_contract']
-            ? (float)$client['monthly_fee']
-            : 0;
+        $existingAccount=$existingReceivableId?finance_account($pdo,$existingReceivableId):null;
+        $monthly=(float)contract_monthly_amount($pdo,$client,$competence,$existingAccount);
+        $billingSettings=($existingAccount&&($existingAccount['closed_at']!==null||finance_is_settled($existingAccount)))?contract_account_settings($pdo,$existingAccount):['has_contract'=>$client['has_contract'],'extra_visit_fee'=>$client['extra_visit_fee']];
 
 
         /*
@@ -582,7 +584,7 @@ function recalculate_cycle_current(
         $visits = 0;
         $freeVisitUsed = false;
 
-        if ($client['has_contract']) {
+        if ($billingSettings['has_contract']) {
 
             foreach ($presentialTickets as $ticket) {
 
@@ -592,10 +594,12 @@ function recalculate_cycle_current(
                 }
 
                 $visits +=
-                    (float)$client['extra_visit_fee'];
+                    (float)$billingSettings['extra_visit_fee'];
             }
         }
 
+
+        if(contract_billing_active())$visits=array_sum(finance_visit_prices($pdo,$existingAccount??['id'=>0,'client_id'=>$client['id'],'cycle_start'=>$start,'cycle_end'=>$end,'closed_at'=>null,'competence'=>$competence,'paid_amount'=>'0','total_amount'=>'0'],$billingSettings))/100;
 
         /*
         |--------------------------------------------------------------------------
@@ -683,6 +687,12 @@ function recalculate_cycle_current(
                 (float)($stmt->fetchColumn() ?: 0);
         }
 
+
+        // Preserve existing inactive balances; complete monthly transport belongs to its own delivery.
+        if(contract_billing_active()&&$client['status']!=='ativo'){
+            $previous=(float)($existingAccount['previous_balance']??0);
+            if(!$existingReceivableId&&$monthly<=0&&$services<=0&&$materials<=0&&$visits<=0)continue;
+        }
 
         /*
         |--------------------------------------------------------------------------
@@ -911,6 +921,8 @@ function recalculate_cycle_current(
             $receivableId =
                 (int)$stmt->fetchColumn();
 
+
+            contract_refresh_account($pdo,finance_account($pdo,$receivableId),$client);
 
             /*
             |--------------------------------------------------------------------------

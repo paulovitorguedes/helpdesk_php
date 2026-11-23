@@ -4,7 +4,9 @@ if(PHP_SAPI!=='cli'||getenv('HELPDESK_MATERIAL_MYSQL_TEST_PORT')!=='13308')exit(
 date_default_timezone_set('America/Sao_Paulo');
 require dirname(__DIR__).'/src/material_cost.php';
 require dirname(__DIR__).'/src/material_purchase_edit.php';
-require dirname(__DIR__).'/src/ticket_finance.php';
+$financeFixture=getenv('HELPDESK_MATERIAL_MYSQL_TEST_FOLDER').'/legacy-finance';mkdir($financeFixture);foreach(['ticket_finance.php','ticket_monthly_lock.php','ticket_status.php','contract_billing.php'] as $file)copy(dirname(__DIR__).'/src/'.$file,$financeFixture.'/'.$file);
+$contractPath=$financeFixture.'/contract_billing.php';$contractSource=str_replace('function contract_billing_active():bool { return true; }','function contract_billing_active():bool { return false; }',file_get_contents($contractPath),$contractChanges);if($contractChanges!==1)throw new RuntimeException('Adapter contratual nao isolado.');file_put_contents($contractPath,$contractSource);
+require $financeFixture.'/ticket_finance.php';
 $folder=getenv('HELPDESK_MATERIAL_MYSQL_TEST_FOLDER');$database='material_cost_test';$checks=0;$failures=[];$http=null;$statusSuite=($argv[1]??'')==='--status';
 $pdo=new PDO('mysql:host=127.0.0.1;port=13308;charset=utf8mb4','root','',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
 function costCheck(bool $ok,string $label):void{global $checks,$failures;$checks++;if(!$ok)$failures[]=$label;}
@@ -52,6 +54,8 @@ try{
     $before=costSnapshot();$failed=false;try{$pdo->beginTransaction();material_cost_seed($pdo,[1=>1]);$pdo->commit();}catch(Throwable){if($pdo->inTransaction())$pdo->rollBack();$failed=true;}costCheck($failed&&costSnapshot()===$before,'Inicializacao nao pode ser repetida');
     foreach(['source/src','source/public/assets/js','source/public/assets/css','source/config','sessions'] as $dir)mkdir($folder.'/'.$dir,0700,true);
     foreach(['src','public'] as $dir)foreach(glob(dirname(__DIR__).'/'.$dir.'/*.php') as $file)copy($file,$folder.'/source/'.$dir.'/'.basename($file));
+
+$contractPath=$folder.'/source/src'.'/contract_billing.php';$contractSource=str_replace('function contract_billing_active():bool { return true; }','function contract_billing_active():bool { return false; }',file_get_contents($contractPath),$contractChanges);if($contractChanges!==1)throw new RuntimeException('Adapter contratual nao isolado.');file_put_contents($contractPath,$contractSource);
     if($statusSuite){
         $pdo->exec("UPDATE tickets SET closed_at=occurred_at,status_changed_at=occurred_at WHERE id=1;
 INSERT INTO clients(id,name,status,has_contract,due_day,monthly_fee,extra_visit_fee) VALUES(5,'Cliente horario legado ficticio','ativo',1,20,120,35);
