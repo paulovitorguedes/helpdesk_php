@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/billing_cycles.php';
 function ticket_status_active():bool { return true; }
 function ticket_status_date(string $value):string
 {
@@ -44,7 +45,7 @@ function ticket_visit_order_sql(string $alias='t'):string
     $first='(SELECT se.first_billable_event_id FROM ticket_status_current sc JOIN ticket_status_events se ON se.id=sc.event_id AND se.ticket_id=sc.ticket_id WHERE sc.ticket_id='.$alias.'.id)';
     return 'COALESCE('.$first.',0),CASE WHEN '.$first.' IS NULL THEN COALESCE((SELECT sl.legacy_order_at FROM ticket_status_legacy_reference sl WHERE sl.ticket_id='.$alias.'.id),'.$alias.'.occurred_at) END,'.$alias.'.id';
 }
-function ticket_status_resolve(PDO $pdo,int $ticket,string $status,mixed $input,string $opening,bool $lock=false):array
+function ticket_status_resolve(PDO $pdo,int $ticket,string $status,mixed $input,string $opening,bool $lock=false,?int $clientId=null):array
 {
     if($lock&&!$pdo->inTransaction())throw new LogicException('Conferência de status exige transação.');
     if(!ticket_status_active()){
@@ -53,22 +54,25 @@ function ticket_status_resolve(PDO $pdo,int $ticket,string $status,mixed $input,
     }
     if(!in_array($status,['aberto','pendente','solucionado','fechado','cancelado'],true)||!is_string($input))throw new RuntimeException('Status ou data inválidos.');
     $opening=ticket_status_date(substr($opening,0,10));$old=null;$current=null;
-    if($ticket){$s=$pdo->prepare('SELECT status,occurred_at FROM tickets WHERE id=? AND deleted_at IS NULL'.($lock?' FOR UPDATE':''));$s->execute([$ticket]);$old=$s->fetch(PDO::FETCH_ASSOC);if(!$old)throw new RuntimeException('Chamado não encontrado.');$current=ticket_status_current($pdo,$ticket);
+    if($ticket){$s=$pdo->prepare('SELECT status,occurred_at,client_id FROM tickets WHERE id=? AND deleted_at IS NULL'.($lock?' FOR UPDATE':''));$s->execute([$ticket]);$old=$s->fetch(PDO::FETCH_ASSOC);if(!$old)throw new RuntimeException('Chamado não encontrado.');$current=ticket_status_current($pdo,$ticket);
         if($current&&$current['status']!==$old['status'])throw new RuntimeException('O histórico de status precisa de conferência antes de alterar.');
     }
     $input=trim($input);$changedStatus=!$old||$old['status']!==$status;
     $date=$input!==''?ticket_status_date($input):($changedStatus?ticket_financial_today()->format('Y-m-d'):($current['effective_date']??null));
     if($date!==null&&$date<$opening)throw new RuntimeException('A data do status não pode ser anterior à data de abertura do chamado.');
     $event=!$old?'criacao':($changedStatus?'alteracao_status':($date!==($current['effective_date']??null)?($current?'correcao_data':'confirmacao_legada'):null));
-    $base=$event!==null?ticket_status_base_month($date):null;
-    if($base!==null&&in_array($status,['fechado','solucionado'],true)&&$base<ticket_financial_today()->format('Y-m'))throw new RuntimeException('A data do status não pode lançar cobrança ou atendimento em competência anterior bloqueada.');
+    $pin=billing_cycle_assignment($pdo,$ticket);$targetClient=$clientId??(isset($old['client_id'])?(int)$old['client_id']:0);$clientChanged=$old&&(int)$old['client_id']!==$targetClient;
+    $financial=$date??($old?ticket_financial_reference($pdo,$ticket,$old['occurred_at']):$opening);
+    $base=billing_cycles_active()?($event!==null||$clientChanged||!$pin?billing_cycle_month($financial,billing_cycle_client($pdo,$targetClient)):$pin['competence']):($event!==null?ticket_status_base_month($date):null);
+    if(($event!==null||$clientChanged)&&$base!==null&&in_array($status,['fechado','solucionado'],true)&&$base<ticket_financial_today()->format('Y-m'))throw new RuntimeException('A data do status não pode lançar cobrança ou atendimento em competência anterior bloqueada.');
     $before=$old?ticket_financial_reference($pdo,$ticket,$old['occurred_at']):$opening;
     $financial=$date??($old?$before:$opening);
-    return ['date'=>$date,'financial_date'=>$financial,'financial_date_changed'=>$before!==$financial,'event_type'=>$event,'signature'=>[$old['status']??null,$old['occurred_at']??null,$current['event_id']??null]];
+    return ['date'=>$date,'financial_date'=>$financial,'financial_date_changed'=>$before!==$financial||(billing_cycles_active()&&$pin&&$pin['competence']!==$base),'event_type'=>$event,'base_competence'=>$base,'client_id'=>$targetClient,'signature'=>[$old['status']??null,$old['occurred_at']??null,$current['event_id']??null,$old['client_id']??null]];
 }
 function ticket_status_save(PDO $pdo,int $ticket,string $status,array $context,int $author):void
 {
-    if(!ticket_status_active()||$context['event_type']===null)return;
+    if(!ticket_status_active())return;
+    if($context['event_type']===null){if(billing_cycles_active())billing_cycle_assign($pdo,$ticket,(int)$context['client_id'],$context['base_competence'],null,'remanejamento',$author);return;}
     if(!$pdo->inTransaction())throw new LogicException('Status e financeiro exigem transação conjunta.');
     $s=$pdo->prepare('SELECT name,role FROM users WHERE id=?');$s->execute([$author]);$actor=$s->fetch(PDO::FETCH_ASSOC);
     if(!$actor||!in_array($actor['role'],['admin','tecnico'],true))throw new RuntimeException('Usuário sem permissão para alterar status.');
@@ -76,7 +80,8 @@ function ticket_status_save(PDO $pdo,int $ticket,string $status,array $context,i
     $wasBillable=in_array($previous['status']??($context['signature'][0]??''),['fechado','solucionado'],true);
     $retainOrder=$billable&&$wasBillable;
     // Snapshot of the currently deployed cycle engine; new customer-group cuts are a later migration.
-    $s=$pdo->prepare('INSERT INTO ticket_status_events(ticket_id,status,effective_date,base_competence,recorded_at_utc,recorded_by,recorded_by_name,event_type) VALUES(?,?,?,?,UTC_TIMESTAMP(),?,?,?)');$s->execute([$ticket,$status,$context['date'],ticket_status_base_month($context['date']),$author,$actor['name'],$context['event_type']]);$event=(int)$pdo->lastInsertId();
+    $s=$pdo->prepare('INSERT INTO ticket_status_events(ticket_id,status,effective_date,base_competence,recorded_at_utc,recorded_by,recorded_by_name,event_type) VALUES(?,?,?,?,UTC_TIMESTAMP(),?,?,?)');$s->execute([$ticket,$status,$context['date'],($context['base_competence']??ticket_status_base_month($context['date'])),$author,$actor['name'],$context['event_type']]);$event=(int)$pdo->lastInsertId();
     if($billable){$first=$retainOrder?($previous['first_billable_event_id']??null):$event;$s=$pdo->prepare('UPDATE ticket_status_events SET first_billable_event_id=? WHERE id=?');$s->execute([$first,$event]);}
     $s=$pdo->prepare('INSERT INTO ticket_status_current(ticket_id,event_id) VALUES(?,?) ON DUPLICATE KEY UPDATE event_id=VALUES(event_id)');$s->execute([$ticket,$event]);
+    if(billing_cycles_active())billing_cycle_assign($pdo,$ticket,(int)$context['client_id'],$context['base_competence'],$event,'evento',$author);
 }

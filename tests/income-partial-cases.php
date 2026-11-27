@@ -1,6 +1,6 @@
 <?php
 if(PHP_SAPI!=='cli'||getenv('HELPDESK_MATERIAL_MYSQL_TEST_PORT')!=='13308')exit(1);
-require_once dirname(__DIR__).'/src/ticket_finance.php';
+require_once $folder.'/source/src/ticket_finance.php';
 $incomeOriginalCookies=$cookies;
 foreach(['admin','financeiro','tecnico'] as $role){$id='incometest'.bin2hex(random_bytes(10));session_id($id);session_start();$_SESSION=['user'=>['id'=>1,'name'=>'Pessoa ficticia','role'=>$role],'csrf'=>'material-test-csrf'];session_write_close();$cookies[$role]='PHPSESSID='.$id;}
 function incomeFixture(int $paid=400):array{

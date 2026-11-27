@@ -36,8 +36,11 @@ function ticket_monthly_lock_reason(PDO $pdo, int $ticketId, ?DateTimeImmutable 
     }
     if (!$rows && in_array($ticket['status'],['fechado','solucionado'],true)) {
         // Same membership used by the existing financial screen for visits without their own installments.
-        $statement=$pdo->prepare('SELECT competence,closed_at FROM receivables WHERE client_id=? AND DATE(?) BETWEEN cycle_start AND cycle_end ORDER BY id'.$suffix);
-        $statement->execute([(int)$ticket['client_id'],ticket_financial_reference($pdo,$ticketId,$ticket['occurred_at'])]);$cycles=$statement->fetchAll(PDO::FETCH_ASSOC);
+        $pin=billing_cycle_assignment($pdo,$ticketId);
+        if($pin&&(int)$pin['client_id']===(int)$ticket['client_id']){$statement=$pdo->prepare('SELECT competence,closed_at FROM receivables WHERE client_id=? AND competence=? ORDER BY id'.$suffix);$statement->execute([(int)$ticket['client_id'],$pin['competence']]);}
+        else{$statement=$pdo->prepare('SELECT competence,closed_at FROM receivables WHERE client_id=? AND DATE(?) BETWEEN cycle_start AND cycle_end ORDER BY id'.$suffix);$statement->execute([(int)$ticket['client_id'],ticket_financial_reference($pdo,$ticketId,$ticket['occurred_at'])]);}
+        $cycles=$statement->fetchAll(PDO::FETCH_ASSOC);
+        if(!$cycles&&$pin){$cycles=[['competence'=>$pin['competence'],'closed_at'=>null]];}
         if (!$cycles && ($event=ticket_status_current($pdo,$ticketId))) {
             // New, dated free tickets can be edited even before a zero-value account exists.
             // The saved base competence is not inferred from any legacy opening date.

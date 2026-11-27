@@ -366,7 +366,8 @@ function buildBillingSchedule(
     int $dueDay,
     float $totalAmount,
     int $installmentCount,
-    int $currentInstallment = 1
+    int $currentInstallment = 1,
+    ?string $baseCompetence = null
 ): array {
 
     if ($totalAmount <= 0) {
@@ -396,7 +397,10 @@ function buildBillingSchedule(
             )
         );
 
-    if ((int)$occurred->format('d') >= 16) {
+    if($baseCompetence!==null){
+        if(!preg_match('/^[1-9][0-9]{3}-(?:0[1-9]|1[0-2])$/D',$baseCompetence))throw new RuntimeException('Competência inválida.');
+        $firstMonth=new DateTimeImmutable($baseCompetence.'-01');
+    } elseif ((int)$occurred->format('d') >= 16) {
         $firstMonth =
             $occurred
             ->modify('first day of next month');
@@ -1174,6 +1178,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         );
 
 
+    if(billing_cycles_active()&&!$hasContract)$clientDueDay=28;
+
     /*
     |--------------------------------------------------------------------------
     | REGRAS DE COBRANÇA
@@ -1586,7 +1592,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     */
 
     try {
-        $statusContext=ticket_status_resolve($pdo,$id,$status,$_POST['status_effective_date']??'',$occurredAt);
+        $statusContext=ticket_status_resolve($pdo,$id,$status,$_POST['status_effective_date']??'',$occurredAt,false,$client);
     } catch(Throwable $error) {
         flash('danger',$error->getMessage());
         $statusErrorParams=[];if($returnQuery!=='')parse_str($returnQuery,$statusErrorParams);if($id)$statusErrorParams['edit']=$id;
@@ -1609,7 +1615,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $clientDueDay,
                 $amount,
                 $serviceInstallments,
-                $serviceCurrentInstallment
+                $serviceCurrentInstallment,
+                billing_cycles_active()?($statusContext['base_competence']??null):null
             );
     }
 
@@ -1628,7 +1635,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $clientDueDay,
                 $newMaterialsAmount,
                 $materialInstallments,
-                $materialCurrentInstallment
+                $materialCurrentInstallment,
+                billing_cycles_active()?($statusContext['base_competence']??null):null
             );
     }
 
@@ -1645,7 +1653,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $pdo->beginTransaction();
         $costMovementStart=(int)$pdo->query('SELECT COALESCE(MAX(id),0) FROM stock_movements')->fetchColumn();
         $financeContext=finance_prepare_ticket($pdo,$id,$client);
-        $confirmedStatus=ticket_status_resolve($pdo,$id,$status,$_POST['status_effective_date']??'',$occurredAt,true);
+        $confirmedStatus=ticket_status_resolve($pdo,$id,$status,$_POST['status_effective_date']??'',$occurredAt,true,$client);
         if($confirmedStatus['signature']!==$statusContext['signature'])throw new RuntimeException('O status mudou durante a edição. Reabra o chamado.');
         $statusContext=$confirmedStatus;
 

@@ -1,6 +1,7 @@
 <?php
 if(PHP_SAPI!=='cli'||!isset($pdo,$port,$cookies))exit(1);
-require_once dirname(__DIR__).'/src/ticket_monthly_lock.php';
+$monthlyFixtureRoot=$pdo->getAttribute(PDO::ATTR_DRIVER_NAME)==='sqlite'?$root:$folder;
+require_once $monthlyFixtureRoot.'/source/src/ticket_monthly_lock.php';
 $caseNumber=0;
 function monthlyFixture(string $competence='2026-09',bool $linked=true,string $status='fechado'):array {
     global $pdo,$caseNumber;$caseNumber++;

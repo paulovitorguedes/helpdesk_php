@@ -54,7 +54,7 @@ function finance_account(PDO $pdo,int $id,bool $lock=false):?array
 /** Actual membership in the current financial model, including free visits and installment billing. */
 function finance_account_ticket_ids(PDO $pdo,array $r):array
 {
-    $dateSql=ticket_financial_date_sql('t');
+    $dateSql=billing_cycle_membership_sql('t');
     $c=$pdo->prepare('SELECT has_contract FROM clients WHERE id=?');$c->execute([(int)$r['client_id']]);$contract=(int)$c->fetchColumn();
     $s=$pdo->prepare("SELECT t.id FROM tickets t WHERE t.client_id=? AND t.deleted_at IS NULL AND t.status IN ('fechado','solucionado') AND (EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.receivable_id=?) OR ({$dateSql} BETWEEN ? AND ? AND ((?=1 AND t.service_type='presencial') OR NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id) OR ((t.billed_at IS NULL OR t.receivable_id=?) AND ((t.service_charged=1 AND t.service_amount>0 AND NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.charge_type='servico')) OR (EXISTS(SELECT 1 FROM ticket_materials tm WHERE tm.ticket_id=t.id AND tm.total_price>0) AND NOT EXISTS(SELECT 1 FROM ticket_billing_installments b WHERE b.ticket_id=t.id AND b.charge_type='materiais'))))))) ORDER BY t.id");
     $s->execute([(int)$r['client_id'],(int)$r['id'],$r['cycle_start'],$r['cycle_end'],$contract,(int)$r['id']]);return array_map('intval',$s->fetchAll(PDO::FETCH_COLUMN));
@@ -92,10 +92,10 @@ function finance_ticket_locked(PDO $pdo,int $ticket):bool
 }
 function finance_visit_prices(PDO $pdo,array $r,?array $settings=null):array
 {
-    $dateSql=ticket_financial_date_sql('tickets');$visitOrderSql=ticket_visit_order_sql('tickets');
+    $dateSql=billing_cycle_membership_sql('tickets');$visitActualDateSql=ticket_financial_date_sql('tickets');$visitOrderSql=ticket_visit_order_sql('tickets');
     if($settings!==null)$c=$settings;else{$s=$pdo->prepare('SELECT has_contract,extra_visit_fee FROM clients WHERE id=?');$s->execute([(int)$r['client_id']]);$c=$s->fetch(PDO::FETCH_ASSOC);}
     $protected=[];if(contract_billing_active()){$freeze=$r['closed_at']!==null||$r['competence']<ticket_financial_today()->format('Y-m')||finance_is_settled($r);$filter=$freeze?'':' AND EXISTS(SELECT 1 FROM ticket_financial_locks l WHERE l.receivable_id=p.receivable_id AND l.ticket_id=p.ticket_id AND l.released_at IS NULL)';$s=$pdo->prepare('SELECT p.ticket_id,p.amount FROM contract_billing_visit_prices p WHERE p.receivable_id=?'.$filter);$s->execute([(int)$r['id']]);foreach($s->fetchAll(PDO::FETCH_ASSOC) as $p)$protected[(int)$p['ticket_id']]=finance_cents($p['amount']);}
-    $s=$pdo->prepare("SELECT id FROM tickets WHERE client_id=? AND {$dateSql} BETWEEN ? AND ? AND deleted_at IS NULL AND status IN ('fechado','solucionado') AND service_type='presencial' ORDER BY {$dateSql},{$visitOrderSql}");$s->execute([(int)$r['client_id'],$r['cycle_start'],$r['cycle_end']]);
+    $s=$pdo->prepare("SELECT id FROM tickets WHERE client_id=? AND {$dateSql} BETWEEN ? AND ? AND deleted_at IS NULL AND status IN ('fechado','solucionado') AND service_type='presencial' ORDER BY {$visitActualDateSql},{$visitOrderSql}");$s->execute([(int)$r['client_id'],$r['cycle_start'],$r['cycle_end']]);
     $prices=[];$first=true;foreach($s->fetchAll(PDO::FETCH_COLUMN) as $id){$prices[(int)$id]=$protected[(int)$id]??(!empty($c['has_contract'])&&!$first?finance_cents($c['extra_visit_fee']):0);$first=false;}return $prices;
 }
 function finance_prepare_ticket(PDO $pdo,int $ticket,int $newClient):array
@@ -105,13 +105,15 @@ function finance_prepare_ticket(PDO $pdo,int $ticket,int $newClient):array
     if($ticket>0){$s=$pdo->prepare('SELECT * FROM tickets WHERE id=? FOR UPDATE');$s->execute([$ticket]);$old=$s->fetch(PDO::FETCH_ASSOC);if(!$old)throw new RuntimeException('Chamado não encontrado.');
         detach_mismatched_ticket_billing($pdo,$ticket,'servico');detach_mismatched_ticket_billing($pdo,$ticket,'materiais');}
     $clients=array_values(array_unique(array_filter([$newClient,(int)($old['client_id']??0)])));sort($clients,SORT_NUMERIC);
-    $ctx=['old'=>$old,'accounts'=>[],'visits'=>[],'schedules'=>[],'clients'=>$clients];
+    $ctx=['old'=>$old,'accounts'=>[],'visits'=>[],'first_visits'=>[],'schedules'=>[],'clients'=>$clients];
     foreach($clients as $client){
-        $s=$pdo->prepare('SELECT id FROM clients WHERE id=? FOR UPDATE');$s->execute([$client]);
+        $s=$pdo->prepare('SELECT id,has_contract FROM clients WHERE id=? FOR UPDATE');$s->execute([$client]);$lockedClient=$s->fetch(PDO::FETCH_ASSOC);if(!$lockedClient)throw new RuntimeException('Cliente não encontrado.');
         $s=$pdo->prepare('SELECT * FROM receivables WHERE client_id=? AND competence>=? ORDER BY competence,id FOR UPDATE');$s->execute([$client,ticket_financial_today()->format('Y-m')]);
         foreach($s->fetchAll(PDO::FETCH_ASSOC) as $r){
             finance_observe_settlement($pdo,(int)$r['id']);$ctx['accounts'][(int)$r['id']]=$r;
-            foreach(finance_visit_prices($pdo,$r) as $id=>$price)if(finance_ticket_locked($pdo,$id))$ctx['visits'][(int)$r['id']][$id]=$price;
+            $prices=finance_visit_prices($pdo,$r);$first=array_key_first($prices);
+            if(billing_cycles_active()&&!empty($lockedClient['has_contract'])&&$first!==null&&finance_ticket_locked($pdo,$first))$ctx['first_visits'][(int)$r['id']]=$first;
+            foreach($prices as $id=>$price)if(finance_ticket_locked($pdo,$id))$ctx['visits'][(int)$r['id']][$id]=$price;
         }
     }
     if($ticket>0){$s=$pdo->prepare('SELECT * FROM ticket_billing_installments WHERE ticket_id=? ORDER BY charge_type,installment_number,id');$s->execute([$ticket]);foreach($s->fetchAll(PDO::FETCH_ASSOC) as $b)$ctx['schedules'][$b['charge_type']][]=$b;}
@@ -126,7 +128,8 @@ function finance_preserve_due_dates(array $plan,array $old):array
 function finance_save_plans(PDO $pdo,int $ticket,array $plans,array $ctx,bool $preserveDates):void
 {
     $s=$pdo->prepare('SELECT client_id,status FROM tickets WHERE id=?');$s->execute([$ticket]);$t=$s->fetch(PDO::FETCH_ASSOC);$billable=in_array($t['status'],['fechado','solucionado'],true);
-    if($billable){$s=$pdo->prepare('SELECT occurred_at FROM tickets WHERE id=?');$s->execute([$ticket]);$date=ticket_financial_reference($pdo,$ticket,(string)$s->fetchColumn());$s=$pdo->prepare('SELECT * FROM receivables WHERE client_id=? AND ? BETWEEN cycle_start AND cycle_end');$s->execute([(int)$t['client_id'],$date]);foreach($s->fetchAll(PDO::FETCH_ASSOC) as $r)finance_assert_open($r);}
+    if($billable&&billing_cycles_active()){$pin=billing_cycle_assignment($pdo,$ticket);if(!$pin||(int)$pin['client_id']!==(int)$t['client_id'])throw new RuntimeException('Enquadramento financeiro precisa de conferência.');foreach($ctx['accounts'] as $r)if((int)$r['client_id']===(int)$t['client_id']&&$r['competence']===$pin['competence'])finance_assert_open($r);}
+    if($billable&&!billing_cycles_active()){$s=$pdo->prepare('SELECT occurred_at FROM tickets WHERE id=?');$s->execute([$ticket]);$date=ticket_financial_reference($pdo,$ticket,(string)$s->fetchColumn());$s=$pdo->prepare('SELECT * FROM receivables WHERE client_id=? AND ? BETWEEN cycle_start AND cycle_end');$s->execute([(int)$t['client_id'],$date]);foreach($s->fetchAll(PDO::FETCH_ASSOC) as $r)finance_assert_open($r);}
     foreach(['servico','materiais'] as $type){
         $old=$ctx['schedules'][$type]??[];$plan=$plans[$type]??[];
         if($preserveDates)$plan=finance_preserve_due_dates($plan,$old);
@@ -151,7 +154,7 @@ function finance_save_plans(PDO $pdo,int $ticket,array $plans,array $ctx,bool $p
 /** Read-only projection of the existing billing rules; no dates or historical charges are reconstructed. */
 function finance_components(PDO $pdo,array $r):array
 {
-    $dateSql=ticket_financial_date_sql('t');
+    $dateSql=billing_cycle_membership_sql('t');
     $totals=['servico'=>0,'materiais'=>0];
     $s=$pdo->prepare("SELECT b.charge_type,b.amount FROM ticket_billing_installments b JOIN tickets t ON t.id=b.ticket_id WHERE t.client_id=? AND t.deleted_at IS NULL AND t.status IN ('fechado','solucionado') AND SUBSTR(b.due_date,1,7)=? AND (b.receivable_id IS NULL OR b.receivable_id=?)");$s->execute([(int)$r['client_id'],$r['competence'],(int)$r['id']]);
     foreach($s->fetchAll(PDO::FETCH_ASSOC) as $b)$totals[$b['charge_type']]+=finance_cents($b['amount']);
@@ -166,6 +169,7 @@ function finance_finish_ticket(PDO $pdo,array $ctx):void
     $today=ticket_financial_today();
     foreach($ctx['accounts'] as $id=>$old){
         $r=finance_account($pdo,$id,true);$parts=finance_components($pdo,$r);$newVisits=finance_visit_prices($pdo,$r);
+        if(isset($ctx['first_visits'][$id])&&array_key_first($newVisits)!==$ctx['first_visits'][$id])throw new RuntimeException('A alteração mudaria a primeira visita de uma cobrança já quitada. Nenhuma alteração foi mantida.');
         foreach($ctx['visits'][$id]??[] as $ticket=>$price)if(!array_key_exists($ticket,$newVisits)||$newVisits[$ticket]!==$price)throw new RuntimeException('A alteração mudaria a cobrança de uma visita já quitada. Nenhuma alteração foi mantida.');
         $previous=finance_cents($r['previous_balance']);
         if($r['competence']>$today->format('Y-m')){

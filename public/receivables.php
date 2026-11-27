@@ -7,6 +7,7 @@ require_once __DIR__ . '/../src/ticket_finance.php';
 require_page_access('receivables.php');
 
 $pdo = db();
+$filterGroup=in_array($_GET['group']??'all',['all','with','without'],true)?($_GET['group']??'all'):'all';
 
 
 /*
@@ -54,7 +55,8 @@ function validDate(string $date): bool
 function receivablesReturnUrl(
     string $dateStart = '',
     string $dateEnd = '',
-    int $clientId = 0
+    int $clientId = 0,
+    string $group = 'all'
 ): string {
 
     $params = [];
@@ -71,6 +73,7 @@ function receivablesReturnUrl(
         $params['client_id'] = $clientId;
     }
 
+    if(in_array($group,['with','without'],true))$params['group']=$group;
     $url = base_url('receivables.php');
 
     if ($params) {
@@ -212,6 +215,7 @@ function recalculateCyclesForPeriod(
             $filterStart
         );
 
+    if(billing_cycles_active())$requestedFirstCompetence=(new DateTimeImmutable($filterStart))->modify('first day of this month');
     $firstCompetence =
         firstReceivableCompetenceToRecalculate(
             $pdo,
@@ -223,6 +227,7 @@ function recalculateCyclesForPeriod(
             $filterEnd
         );
 
+    if(billing_cycles_active())$lastCompetence=(new DateTimeImmutable($filterEnd))->modify('first day of next month');
     $current =
         $firstCompetence;
 
@@ -256,7 +261,8 @@ function recalculateCyclesForPeriod(
         recalculate_cycle(
             $pdo,
             $cycleStart->format('Y-m-d'),
-            $cycleEnd->format('Y-m-d')
+            $cycleEnd->format('Y-m-d'),
+            billing_cycles_active()?$filterEnd:null
         );
 
         $current =
@@ -285,21 +291,22 @@ function recalculateCyclesForPeriod(
 |--------------------------------------------------------------------------
 */
 
-function recalculate_cycle(PDO $pdo,string $start,string $end):void
+function recalculate_cycle(PDO $pdo,string $start,string $end,?string $requestedEnd=null):void
 {
     $month=(new DateTimeImmutable($end))->format('Y-m');
     if($month<ticket_financial_today()->format('Y-m'))return;
     $owned=finance_gate_enter($pdo);
-    try { recalculate_cycle_current($pdo,$start,$end); }
+    try { recalculate_cycle_current($pdo,$start,$end,$requestedEnd); }
     finally { finance_gate_leave($pdo,$owned); }
 }
 
 function recalculate_cycle_current(
     PDO $pdo,
     string $start,
-    string $end
+    string $end,
+    ?string $requestedEnd=null
 ): void {
-    $ticketDateSql=ticket_financial_date_sql('t');$visitDateSql=ticket_financial_date_sql('tickets');$visitOrderSql=ticket_visit_order_sql('tickets');
+    $ticketDateSql=billing_cycle_membership_sql('t');$visitDateSql=billing_cycle_membership_sql('tickets');$visitActualDateSql=ticket_financial_date_sql('tickets');$visitOrderSql=ticket_visit_order_sql('tickets');
 
     /*
     |--------------------------------------------------------------------------
@@ -336,6 +343,7 @@ function recalculate_cycle_current(
     $originalStart=$start;$originalEnd=$end;
     foreach ($clients as $client) {
         $start=$originalStart;$end=$originalEnd;
+        if(billing_cycles_active()){$period=billing_cycle_period($competence,$client);$start=$period['start'];$end=$period['end'];if($requestedEnd!==null&&$start>$requestedEnd)continue;}
 
         /*
         |--------------------------------------------------------------------------
@@ -569,7 +577,7 @@ function recalculate_cycle_current(
               AND deleted_at IS NULL
               AND status IN ('solucionado', 'fechado')
               AND service_type = 'presencial'
-            ORDER BY {$visitDateSql}, {$visitOrderSql}
+            ORDER BY {$visitActualDateSql}, {$visitOrderSql}
         ");
 
         $stmt->execute([
@@ -614,7 +622,7 @@ function recalculate_cycle_current(
         */
 
         $todayDate =
-            (new DateTimeImmutable('today'))
+            (ticket_financial_today())
             ->format('Y-m-d');
 
         if (
@@ -832,6 +840,8 @@ function recalculate_cycle_current(
             ->format('Y-m-d');
 
 
+        if(billing_cycles_active())$dueDate=billing_cycle_due_date($pdo,$client,$competence,$existingAccount);
+
         /*
         |--------------------------------------------------------------------------
         | TRANSAÇÃO
@@ -923,6 +933,8 @@ function recalculate_cycle_current(
 
 
             contract_refresh_account($pdo,finance_account($pdo,$receivableId),$client);
+            billing_cycle_capture_account($pdo,finance_account($pdo,$receivableId),$client);
+            if(billing_cycles_active()&&$existingAccount)billing_cycle_note_due($pdo,$receivableId,$existingAccount['due_date'],$dueDate,(int)auth_user()['id'],'contrato');
 
             /*
             |--------------------------------------------------------------------------
@@ -1121,7 +1133,7 @@ function recalculate_cycle_current(
 */
 
 $today =
-    new DateTimeImmutable('today');
+    ticket_financial_today();
 
 
 $defaultStart =
@@ -1184,7 +1196,8 @@ if (
         receivablesReturnUrl(
             $returnDateStart,
             $returnDateEnd,
-            $returnClientId
+            $returnClientId,
+            is_string($_POST['return_group']??null)?$_POST['return_group']:$filterGroup
         );
 
 
@@ -1193,6 +1206,12 @@ if (
     | REGISTRAR PAGAMENTO
     |--------------------------------------------------------------------------
     */
+
+    if($action==='set_due_date'&&billing_cycles_active()){
+        try{$pdo->beginTransaction();if(!is_string($_POST['due_date']??null)||!is_string($_POST['due_current']??null))throw new RuntimeException('Informe um vencimento válido.');billing_cycle_set_due($pdo,(int)($_POST['receivable_id']??0),$_POST['due_date'],$_POST['due_current'],(int)auth_user()['id']);$pdo->commit();flash('success','Vencimento atualizado somente para esta competência.');}
+        catch(Throwable $error){if($pdo->inTransaction())$pdo->rollBack();flash('danger',$error->getMessage());}
+        redirect($returnUrl);
+    }
 
     if ($action === 'pay') {
 
@@ -2174,6 +2193,7 @@ $sql = "
         r.*,
 
         c.name AS client,
+        c.has_contract AS current_has_contract,
 
         (
             SELECT
@@ -2239,6 +2259,8 @@ if ($filterClient > 0) {
 }
 
 
+if($filterGroup==='with')$sql.=' AND c.has_contract=1';
+if($filterGroup==='without')$sql.=' AND c.has_contract=0';
 $sql .= "
     ORDER BY
         r.competence DESC,
@@ -2577,6 +2599,14 @@ render_header(
                 </div>
 
 
+                <div class="col-md-auto">
+                    <label class="form-label" for="receivable-group">Grupo de clientes</label>
+                    <select class="form-select" name="group" id="receivable-group">
+                        <?php foreach(['all'=>'Todos','with'=>'Com contrato','without'=>'Sem contrato'] as $group=>$label): ?>
+                        <option value="<?= e($group) ?>" <?= $filterGroup===$group?'selected':'' ?>><?= e($label) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
                 <!-- FILTRAR -->
 
                 <div class="col-md-auto">
@@ -2870,6 +2900,26 @@ render_header(
                                     $row['due_date']
                                 )
                             ) ?>
+                            <?php if(billing_cycles_active()&&empty($row['current_has_contract'])&&$row['competence']>=ticket_financial_today()->format('Y-m')&&$row['closed_at']===null): ?>
+                            <details class="mt-1">
+                                <summary>Alterar vencimento</summary>
+                                <form method="post" class="mt-2" data-cycle-due-form>
+                                    <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
+                                    <input type="hidden" name="action" value="set_due_date">
+                                    <input type="hidden" name="receivable_id" value="<?= (int)$row['id'] ?>">
+                                    <input type="hidden" name="due_current" value="<?= e($row['due_date']) ?>">
+                                    <input type="hidden" name="return_date_start" value="<?= e($filterStart) ?>">
+                                    <input type="hidden" name="return_date_end" value="<?= e($filterEnd) ?>">
+                                    <input type="hidden" name="return_client_id" value="<?= (int)$filterClient ?>">
+                                    <input type="hidden" name="return_group" value="<?= e($filterGroup) ?>">
+                                    <label class="form-label" for="cycle-due-<?= (int)$row['id'] ?>">Vencimento de <?= e(substr($row['competence'],5,2).'/'.substr($row['competence'],0,4)) ?></label>
+                                    <input id="cycle-due-<?= (int)$row['id'] ?>" class="form-control form-control-sm" type="date" name="due_date" value="<?= e($row['due_date']) ?>" min="<?= e($row['competence'].'-01') ?>" max="<?= e($row['competence'].'-28') ?>">
+                                    <small class="d-block">Vazio: dia 28. O corte permanece dia 28.</small>
+                                    <button class="btn btn-sm btn-outline-primary mt-1" type="submit">Salvar vencimento</button>
+                                </form>
+                            </details>
+                            <?php endif; ?>
+
 
                         </td>
 
@@ -3199,6 +3249,7 @@ render_header(
                                 type="hidden"
                                 name="return_client_id"
                                 value="<?= (int)$filterClient ?>">
+                            <input type="hidden" name="return_group" value="<?= e($filterGroup) ?>">
 
 
                             <!-- RESUMO -->
@@ -3633,6 +3684,7 @@ render_header(
                                                             type="hidden"
                                                             name="return_client_id"
                                                             value="<?= (int)$filterClient ?>">
+                            <input type="hidden" name="return_group" value="<?= e($filterGroup) ?>">
 
                                                         <div class="input-group input-group-sm">
 
@@ -3782,6 +3834,7 @@ render_header(
                             <input type="hidden" name="return_date_start" value="<?= e($filterStart) ?>">
                             <input type="hidden" name="return_date_end" value="<?= e($filterEnd) ?>">
                             <input type="hidden" name="return_client_id" value="<?= (int)$filterClient ?>">
+                            <input type="hidden" name="return_group" value="<?= e($filterGroup) ?>">
 
                             <div class="card bg-body-tertiary mb-3">
                                 <div class="card-body py-2">
@@ -3940,6 +3993,7 @@ render_header(
                                                         <input type="hidden" name="return_date_start" value="<?= e($filterStart) ?>">
                                                         <input type="hidden" name="return_date_end" value="<?= e($filterEnd) ?>">
                                                         <input type="hidden" name="return_client_id" value="<?= (int)$filterClient ?>">
+                            <input type="hidden" name="return_group" value="<?= e($filterGroup) ?>">
 
                                                         <div class="input-group input-group-sm">
 

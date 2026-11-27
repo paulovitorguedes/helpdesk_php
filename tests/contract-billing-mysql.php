@@ -3,8 +3,9 @@ declare(strict_types=1);
 if(PHP_SAPI!=='cli'||getenv('HELPDESK_MATERIAL_MYSQL_TEST_PORT')!=='13308')exit(1);
 date_default_timezone_set('America/Sao_Paulo');
 $folder=getenv('HELPDESK_MATERIAL_MYSQL_TEST_FOLDER');if(!$folder||!is_dir($folder))exit(1);
-$helper=$folder.'/helpers';mkdir($helper);foreach(['ticket_finance.php','ticket_monthly_lock.php','ticket_status.php','contract_billing.php'] as $file)copy(dirname(__DIR__).'/src/'.$file,$helper.'/'.$file);
-$clock=file_get_contents($helper.'/ticket_monthly_lock.php');$clock=str_replace("return new DateTimeImmutable('today');","return new DateTimeImmutable('2026-11-19');",$clock,$count);if($count!==1)exit(1);file_put_contents($helper.'/ticket_monthly_lock.php',$clock);require $helper.'/ticket_finance.php';
+$helper=$folder.'/helpers';mkdir($helper);foreach(['ticket_finance.php','ticket_monthly_lock.php','ticket_status.php','contract_billing.php','billing_cycles.php'] as $file)copy(dirname(__DIR__).'/src/'.$file,$helper.'/'.$file);
+$clock=file_get_contents($helper.'/ticket_monthly_lock.php');$clock=str_replace("return new DateTimeImmutable('today');","return new DateTimeImmutable('2026-11-19');",$clock,$count);if($count!==1)exit(1);file_put_contents($helper.'/ticket_monthly_lock.php',$clock);$cyclePath=$helper.'/billing_cycles.php';$cycleSource=str_replace('function billing_cycles_active():bool { return true; }','function billing_cycles_active():bool { return false; }',file_get_contents($cyclePath),$cycleChanges);if($cycleChanges!==1)throw new RuntimeException('Adapter de ciclos nao isolado.');file_put_contents($cyclePath,$cycleSource);
+require $helper.'/ticket_finance.php';
 $pdo=new PDO('mysql:host=127.0.0.1;port=13308;charset=utf8mb4','root','',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
 $database='material_cost_test';$checks=0;$failures=[];$http=null;
 function cbCheck(bool $ok,string $label):void {global $checks,$failures;$checks++;if(!$ok)$failures[]=$label;}
@@ -37,7 +38,9 @@ try{
     INSERT INTO tickets(id,ticket_number,client_id,occurred_at,request_text,service_type,status) VALUES(1,'LEGADO-QUITADO',1,'2026-11-10','Legado sem data comprovada','presencial','fechado'),(2,'LEGADO-QUITADO-2',1,'2026-11-11','Legado sem data comprovada','presencial','fechado');");
     // Capture its financial reference as the deployed status migration would have done.
     $pdo->exec("INSERT INTO ticket_status_legacy_reference(ticket_id,financial_reference_date,legacy_order_at,captured_at_utc) SELECT id,DATE(occurred_at),occurred_at,UTC_TIMESTAMP() FROM tickets");
-    $before=cbSnapshot();$activation=$folder.'/activation';mkdir($activation);$migration=dirname(__DIR__).'/tools/contract-billing-migration.php';
+    $before=cbSnapshot();$activation=$folder.'/activation';mkdir($activation);$toolRoot=$folder.'/legacy-migration';foreach(['src','tools','sql/migrations'] as $dir){mkdir($toolRoot.'/'.$dir,0700,true);foreach(glob(dirname(__DIR__).'/'.$dir.'/*') as $file)if(is_file($file))copy($file,$toolRoot.'/'.$dir.'/'.basename($file));}
+$cyclePath=$toolRoot.'/src'.'/billing_cycles.php';$cycleSource=str_replace('function billing_cycles_active():bool { return true; }','function billing_cycles_active():bool { return false; }',file_get_contents($cyclePath),$cycleChanges);if($cycleChanges!==1)throw new RuntimeException('Adapter de ciclos nao isolado.');file_put_contents($cyclePath,$cycleSource);
+$migration=$toolRoot.'/tools/contract-billing-migration.php';
     $run=static function(string $mode)use($migration,$activation){$p=proc_open([PHP_BINARY,$migration,$mode,$activation,'unused','--test'],[0=>['pipe','r'],1=>['file',$activation.'/'.$mode.'-out.log','a'],2=>['file',$activation.'/'.$mode.'-err.log','a']],$pipes,null,getenv(),['bypass_shell'=>true]);fclose($pipes[0]);return $p;};
     $p=$run('antes');if(proc_close($p)!==0)throw new RuntimeException('Baseline contratual falhou.');$p=$run('preparar');
     for($i=0;$i<100&&!file_exists($activation.'/activation-ready');$i++)usleep(100000);if(!file_exists($activation.'/activation-ready'))throw new RuntimeException('Ativação contratual não ficou pronta.');
@@ -50,7 +53,8 @@ try{
     foreach([['2026-11-15',20,'2026-11'],['2026-11-16',20,'2026-12'],['2026-11-19',20,'2026-12'],['2026-11-05',10,'2026-11'],['2026-11-06',10,'2026-12'],['2026-12-31',20,'2027-01'],['2028-02-29',20,'2028-03'],['2026-02-15',20,'2026-02']] as [$day,$due,$expected])cbCheck(contract_first_competence($day,$due)===$expected,'Primeira mensalidade '.$day.' / '.$due);
     foreach([['2026-02-30',20],['2026-11-19',28],['9999-12-31',20]] as [$day,$due]){$failed=false;try{contract_first_competence($day,$due);}catch(Throwable){$failed=true;}cbCheck($failed,'Recusa início/vencimento inválido');}
     foreach(['source/src','source/public/assets/js','source/public/assets/css','source/config','sessions'] as $dir)mkdir($folder.'/'.$dir,0700,true);
-    foreach(['src','public'] as $dir)foreach(glob(dirname(__DIR__).'/'.$dir.'/*.php') as $file)copy($file,$folder.'/source/'.$dir.'/'.basename($file));file_put_contents($folder.'/source/src/ticket_monthly_lock.php',$clock);
+    foreach(['src','public'] as $dir)foreach(glob(dirname(__DIR__).'/'.$dir.'/*.php') as $file)copy($file,$folder.'/source/'.$dir.'/'.basename($file));$cyclePath=$folder.'/source/src'.'/billing_cycles.php';$cycleSource=str_replace('function billing_cycles_active():bool { return true; }','function billing_cycles_active():bool { return false; }',file_get_contents($cyclePath),$cycleChanges);if($cycleChanges!==1)throw new RuntimeException('Adapter de ciclos nao isolado.');file_put_contents($cyclePath,$cycleSource);
+file_put_contents($folder.'/source/src/ticket_monthly_lock.php',$clock);
     foreach(['js','css'] as $dir)foreach(glob(dirname(__DIR__).'/public/assets/'.$dir.'/*') as $file)if(is_file($file))copy($file,$folder.'/source/public/assets/'.$dir.'/'.basename($file));
     file_put_contents($folder.'/source/config/config.php','<?php return '.var_export(['app_name'=>'Contratos fictícios','base_url'=>'','db'=>['host'=>'127.0.0.1','port'=>13308,'name'=>$database,'charset'=>'utf8mb4','user'=>'root','pass'=>'']],true).';');
     session_save_path($folder.'/sessions');$cookies=[];foreach(['admin','financeiro','tecnico'] as $i=>$role){$sid='contracttest'.bin2hex(random_bytes(10));session_id($sid);session_start();$_SESSION=['user'=>['id'=>$i+1,'name'=>'Pessoa fictícia','role'=>$role],'csrf'=>'contract-test-csrf'];session_write_close();$cookies[$role]='PHPSESSID='.$sid;}

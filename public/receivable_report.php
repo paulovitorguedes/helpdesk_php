@@ -6,7 +6,7 @@ require_page_access('receivable_report.php');
 
 $pdo = db();
 require_once __DIR__.'/../src/ticket_finance.php';
-$visitDateSql=ticket_financial_date_sql('tickets');$visitOrderSql=ticket_visit_order_sql('tickets');
+$visitDateSql=billing_cycle_membership_sql('tickets');$visitActualDateSql=ticket_financial_date_sql('tickets');$visitOrderSql=ticket_visit_order_sql('tickets');
 $visitStatusDateSql=ticket_status_effective_sql('tickets');
 
 $receivableId =
@@ -208,7 +208,7 @@ $stmt = $pdo->prepare("
       AND deleted_at IS NULL
       AND status IN ('solucionado', 'fechado')
       AND service_type = 'presencial'
-    ORDER BY {$visitDateSql}, {$visitOrderSql}
+    ORDER BY {$visitActualDateSql}, {$visitOrderSql}
 ");
 
 $stmt->execute([
@@ -943,4 +943,5 @@ render_header(
 </div>
 
 
+<?php if(billing_cycle_has_preserved_dates($pdo,$receivable)): ?><p class="text-muted small">Há chamados com competência preservada que possuem datas fora do período exibido.</p><?php endif; ?>
 <?php render_footer(); ?>

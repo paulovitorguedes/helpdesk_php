@@ -88,6 +88,7 @@ try{
     foreach(['src','public'] as $dir)foreach(glob(dirname(__DIR__).'/'.$dir.'/*.php') as $file)copy($file,$folder.'/source/'.$dir.'/'.basename($file));
     foreach(['js','css'] as $kind)foreach(glob(dirname(__DIR__).'/public/assets/'.$kind.'/*') as $file)if(is_file($file))copy($file,$folder.'/source/public/assets/'.$kind.'/'.basename($file));
 
+$cyclePath=$folder.'/source/src'.'/billing_cycles.php';$cycleSource=str_replace('function billing_cycles_active():bool { return true; }','function billing_cycles_active():bool { return false; }',file_get_contents($cyclePath),$cycleChanges);if($cycleChanges!==1)throw new RuntimeException('Adapter de ciclos nao isolado.');file_put_contents($cyclePath,$cycleSource);
 $contractPath=$folder.'/source/src'.'/contract_billing.php';$contractSource=str_replace('function contract_billing_active():bool { return true; }','function contract_billing_active():bool { return false; }',file_get_contents($contractPath),$contractChanges);if($contractChanges!==1)throw new RuntimeException('Adapter contratual nao isolado.');file_put_contents($contractPath,$contractSource);
     $costPath=$folder.'/source/src/material_cost.php';$costSource=str_replace('function material_cost_active():bool { return true; }','function material_cost_active():bool { return false; }',file_get_contents($costPath),$costChanges);
     if($costChanges!==1)throw new RuntimeException('Adapter legado de custos nao isolado.');file_put_contents($costPath,$costSource);

@@ -4,7 +4,8 @@ if(PHP_SAPI!=='cli'||getenv('HELPDESK_MATERIAL_MYSQL_TEST_PORT')!=='13308')exit(
 date_default_timezone_set('America/Sao_Paulo');
 require dirname(__DIR__).'/src/material_cost.php';
 require dirname(__DIR__).'/src/material_purchase_edit.php';
-$financeFixture=getenv('HELPDESK_MATERIAL_MYSQL_TEST_FOLDER').'/legacy-finance';mkdir($financeFixture);foreach(['ticket_finance.php','ticket_monthly_lock.php','ticket_status.php','contract_billing.php'] as $file)copy(dirname(__DIR__).'/src/'.$file,$financeFixture.'/'.$file);
+$financeFixture=getenv('HELPDESK_MATERIAL_MYSQL_TEST_FOLDER').'/legacy-finance';mkdir($financeFixture);foreach(['ticket_finance.php','ticket_monthly_lock.php','ticket_status.php','contract_billing.php','billing_cycles.php'] as $file)copy(dirname(__DIR__).'/src/'.$file,$financeFixture.'/'.$file);
+$cyclePath=$financeFixture.'/billing_cycles.php';$cycleSource=str_replace('function billing_cycles_active():bool { return true; }','function billing_cycles_active():bool { return false; }',file_get_contents($cyclePath),$cycleChanges);if($cycleChanges!==1)throw new RuntimeException('Adapter de ciclos nao isolado.');file_put_contents($cyclePath,$cycleSource);
 $contractPath=$financeFixture.'/contract_billing.php';$contractSource=str_replace('function contract_billing_active():bool { return true; }','function contract_billing_active():bool { return false; }',file_get_contents($contractPath),$contractChanges);if($contractChanges!==1)throw new RuntimeException('Adapter contratual nao isolado.');file_put_contents($contractPath,$contractSource);
 require $financeFixture.'/ticket_finance.php';
 $folder=getenv('HELPDESK_MATERIAL_MYSQL_TEST_FOLDER');$database='material_cost_test';$checks=0;$failures=[];$http=null;$statusSuite=($argv[1]??'')==='--status';
@@ -55,6 +56,7 @@ try{
     foreach(['source/src','source/public/assets/js','source/public/assets/css','source/config','sessions'] as $dir)mkdir($folder.'/'.$dir,0700,true);
     foreach(['src','public'] as $dir)foreach(glob(dirname(__DIR__).'/'.$dir.'/*.php') as $file)copy($file,$folder.'/source/'.$dir.'/'.basename($file));
 
+$cyclePath=$folder.'/source/src'.'/billing_cycles.php';$cycleSource=str_replace('function billing_cycles_active():bool { return true; }','function billing_cycles_active():bool { return false; }',file_get_contents($cyclePath),$cycleChanges);if($cycleChanges!==1)throw new RuntimeException('Adapter de ciclos nao isolado.');file_put_contents($cyclePath,$cycleSource);
 $contractPath=$folder.'/source/src'.'/contract_billing.php';$contractSource=str_replace('function contract_billing_active():bool { return true; }','function contract_billing_active():bool { return false; }',file_get_contents($contractPath),$contractChanges);if($contractChanges!==1)throw new RuntimeException('Adapter contratual nao isolado.');file_put_contents($contractPath,$contractSource);
     if($statusSuite){
         $pdo->exec("UPDATE tickets SET closed_at=occurred_at,status_changed_at=occurred_at WHERE id=1;

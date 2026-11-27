@@ -14,6 +14,7 @@ foreach (['src', 'public'] as $folder) {
     }
 }
 // Legacy SQLite fixtures isolate form regression; the active contractual rules use MariaDB tests.
+$cyclePath=$root.'/source/src'.'/billing_cycles.php';$cycleSource=str_replace('function billing_cycles_active():bool { return true; }','function billing_cycles_active():bool { return false; }',file_get_contents($cyclePath),$cycleChanges);if($cycleChanges!==1)throw new RuntimeException('Adapter de ciclos nao isolado.');file_put_contents($cyclePath,$cycleSource);
 $contractPath=$root.'/source/src/contract_billing.php';$contractSource=str_replace('function contract_billing_active():bool { return true; }','function contract_billing_active():bool { return false; }',file_get_contents($contractPath),$contractChanges);if($contractChanges!==1)throw new RuntimeException('Adapter contratual nao isolado.');file_put_contents($contractPath,$contractSource);
 $clientPath=$root.'/source/public/clients.php';file_put_contents($clientPath,str_replace(' FOR UPDATE','',file_get_contents($clientPath)));
 foreach (['js', 'css'] as $folder) {
