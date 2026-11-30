@@ -172,7 +172,8 @@ function finance_finish_ticket(PDO $pdo,array $ctx):void
         if(isset($ctx['first_visits'][$id])&&array_key_first($newVisits)!==$ctx['first_visits'][$id])throw new RuntimeException('A alteração mudaria a primeira visita de uma cobrança já quitada. Nenhuma alteração foi mantida.');
         foreach($ctx['visits'][$id]??[] as $ticket=>$price)if(!array_key_exists($ticket,$newVisits)||$newVisits[$ticket]!==$price)throw new RuntimeException('A alteração mudaria a cobrança de uma visita já quitada. Nenhuma alteração foi mantida.');
         $previous=finance_cents($r['previous_balance']);
-        if($r['competence']>$today->format('Y-m')){
+        if(function_exists('financial_closure_active')&&financial_closure_active($pdo))$previous=financial_closure_previous($pdo,(int)$r['id']);
+        elseif($r['competence']>$today->format('Y-m')){
             // Preserve the existing calculator's rule for already-created future balances; full monthly transport is a later delivery.
             $s=$pdo->prepare('SELECT total_amount,paid_amount FROM receivables WHERE client_id=? AND competence<? AND due_date<? ORDER BY competence DESC LIMIT 1');$s->execute([(int)$r['client_id'],$r['competence'],$today->format('Y-m-d')]);$prior=$s->fetch(PDO::FETCH_ASSOC);$previous=$prior?max(0,finance_cents($prior['total_amount'])-finance_cents($prior['paid_amount'])):0;
         }

@@ -343,6 +343,9 @@ $lines[] =
 $lines[] =
     'Saldo anterior: '
     . waMoney($receivable['previous_balance']);
+$origins=financial_closure_origin_text($pdo,(int)$receivable['id']);
+if($origins!=='')$lines[]='Origens históricas do saldo anterior: '.$origins;
+if($receivable['closed_at']!==null)$lines[]=financial_closure_status_text($pdo,$receivable);
 
 $lines[] =
     'Desconto: '

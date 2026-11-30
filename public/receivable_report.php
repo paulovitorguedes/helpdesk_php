@@ -534,7 +534,7 @@ render_header(
                     </tr>
 
                     <tr>
-                        <td>Saldo anterior</td>
+                        <td>Saldo anterior<?php $origins=financial_closure_origin_text($pdo,(int)$receivable['id']);if($origins!==''): ?><div class="small text-muted">Origens históricas: <?= e($origins) ?></div><?php endif; ?></td>
                         <td class="text-end">
                             <?= money($receivable['previous_balance']) ?>
                         </td>
@@ -944,4 +944,5 @@ render_header(
 
 
 <?php if(billing_cycle_has_preserved_dates($pdo,$receivable)): ?><p class="text-muted small">Há chamados com competência preservada que possuem datas fora do período exibido.</p><?php endif; ?>
+<?php if($receivable['closed_at']!==null): ?><p class="text-muted small"><?= e(financial_closure_status_text($pdo,$receivable)) ?></p><?php endif; ?>
 <?php render_footer(); ?>

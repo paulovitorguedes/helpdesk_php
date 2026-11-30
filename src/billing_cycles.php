@@ -72,10 +72,11 @@ function billing_cycle_set_due(PDO $pdo,int $accountId,string $input,string $exp
     $s=$pdo->prepare('UPDATE billing_cycle_accounts SET due_origin=? WHERE receivable_id=?');$s->execute([trim($input)===''?'padrao':'manual',$accountId]);
     billing_cycle_note_due($pdo,$accountId,$r['due_date'],$date,$author,trim($input)===''?'padrao':'manual');
 }
-function billing_cycle_note_due(PDO $pdo,int $id,string $before,string $after,int $author,string $type):void
+function billing_cycle_note_due(PDO $pdo,int $id,string $before,string $after,?int $author,string $type):void
 {
     if(!billing_cycles_active()||$before===$after)return;if(!$pdo->inTransaction()||!isset(finance_gate_state()[$pdo])||!in_array($type,['manual','padrao','contrato'],true))throw new LogicException('Histórico de vencimento exige operação financeira coordenada.');
-    $s=$pdo->prepare('SELECT name,role FROM users WHERE id=?');$s->execute([$author]);$actor=$s->fetch(PDO::FETCH_ASSOC);if(!$actor||!in_array($actor['role'],['admin','financeiro'],true))throw new RuntimeException('Sem permissão para alterar vencimento.');
+    if($author===null&&$type==='contrato'&&function_exists('financial_closure_running')&&financial_closure_running($pdo))$actor=['name'=>'Processamento mensal automático'];
+    else{$s=$pdo->prepare('SELECT name,role FROM users WHERE id=?');$s->execute([$author]);$actor=$s->fetch(PDO::FETCH_ASSOC);if(!$actor||!in_array($actor['role'],['admin','financeiro'],true))throw new RuntimeException('Sem permissão para alterar vencimento.');}
     $s=$pdo->prepare('INSERT INTO billing_cycle_due_events(receivable_id,previous_due_date,new_due_date,change_type,recorded_by,recorded_by_name,recorded_at_utc) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP())');$s->execute([$id,$before,$after,$type,$author,$actor['name']]);
 }
 

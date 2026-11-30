@@ -129,6 +129,9 @@ function require_page_access(string $page): void
         http_response_code(403);
         exit('Acesso negado.');
     }
+    require_once __DIR__.'/financial_closure.php';
+    try{financial_closure_run(db());}
+    catch(Throwable $error){error_log('Fechamento financeiro não concluído: '.$error->getMessage());http_response_code(503);exit('Não foi possível concluir o fechamento financeiro. Nenhum novo lançamento deve ser realizado até a conferência.');}
 }
 function auth_home_url(): string
 {
