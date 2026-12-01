@@ -3,10 +3,14 @@
 require_once __DIR__ . '/../src/layout.php';
 require_once __DIR__ . '/../src/ticket_billing_integrity.php';
 require_once __DIR__ . '/../src/ticket_finance.php';
+require_once __DIR__ . '/../src/receivable_competence.php';
 
 require_page_access('receivables.php');
 
 $pdo = db();
+try{$selection=receivable_competence_selection($_GET,ticket_financial_today());}
+catch(InvalidArgumentException $error){http_response_code(400);exit(e($error->getMessage()));}
+$filterYear=$selection['year'];$filterMonth=$selection['month'];$filterCompetence=$selection['competence'];
 $filterGroup=in_array($_GET['group']??'all',['all','with','without'],true)?($_GET['group']??'all'):'all';
 
 
@@ -48,41 +52,17 @@ function validDate(string $date): bool
 | URL DE RETORNO DO CONTAS A RECEBER
 |--------------------------------------------------------------------------
 |
-| Mantém o período e o cliente selecionados depois de registrar pagamento.
+| Mantém competência, ano, cliente e grupo depois das operações financeiras.
 |
 */
 
-function receivablesReturnUrl(
-    string $dateStart = '',
-    string $dateEnd = '',
-    int $clientId = 0,
-    string $group = 'all'
-): string {
-
-    $params = [];
-
-    if ($dateStart !== '') {
-        $params['date_start'] = $dateStart;
-    }
-
-    if ($dateEnd !== '') {
-        $params['date_end'] = $dateEnd;
-    }
-
-    if ($clientId > 0) {
-        $params['client_id'] = $clientId;
-    }
-
+function receivablesReturnUrl(int $year,int $month,int $clientId=0,string $group='all'):string
+{
+    $params=['year'=>$year,'month'=>$month];
+    if($clientId>0)$params['client_id']=$clientId;
     if(in_array($group,['with','without'],true))$params['group']=$group;
-    $url = base_url('receivables.php');
-
-    if ($params) {
-        $url .= '?' . http_build_query($params);
-    }
-
-    return $url;
+    return base_url('receivables.php').'?'.http_build_query($params);
 }
-
 
 /*
 |--------------------------------------------------------------------------
@@ -104,48 +84,8 @@ function paymentMethodLabel(string $method): string
 }
 
 
-/*
-|--------------------------------------------------------------------------
-| IDENTIFICAR COMPETÊNCIA DE UMA DATA
-|--------------------------------------------------------------------------
-|
-| Regra:
-| 01 a 15  -> competência do próprio mês
-| 16 em diante -> competência do mês seguinte
-|
-*/
-
+// O cálculo financeiro mantém os ciclos próprios de cada cliente.
 require_once __DIR__.'/../src/receivable_calculator.php';
-
-/*
-|--------------------------------------------------------------------------
-| PERÍODO PADRÃO
-|--------------------------------------------------------------------------
-|
-| Sempre:
-|
-| 16 do mês anterior
-| até
-| 15 do mês atual
-|
-*/
-
-$today =
-    ticket_financial_today();
-
-
-$defaultStart =
-    $today
-    ->modify(
-        'first day of previous month'
-    )
-    ->format('Y-m-16');
-
-
-$defaultEnd =
-    $today
-    ->format('Y-m-15');
-
 
 /*
 |--------------------------------------------------------------------------
@@ -172,31 +112,11 @@ if (
     |--------------------------------------------------------------------------
     */
 
-    $returnDateStart =
-        trim(
-            $_POST['return_date_start']
-                ?? ''
-        );
-
-    $returnDateEnd =
-        trim(
-            $_POST['return_date_end']
-                ?? ''
-        );
-
-    $returnClientId =
-        (int)(
-            $_POST['return_client_id']
-            ?? 0
-        );
-
-    $returnUrl =
-        receivablesReturnUrl(
-            $returnDateStart,
-            $returnDateEnd,
-            $returnClientId,
-            is_string($_POST['return_group']??null)?$_POST['return_group']:$filterGroup
-        );
+    try{
+        $returnSelection=receivable_competence_selection(['year'=>$_POST['return_year']??(string)$filterYear,'month'=>$_POST['return_month']??(string)$filterMonth],ticket_financial_today());
+    }catch(InvalidArgumentException $error){http_response_code(400);exit(e($error->getMessage()));}
+    $returnClientId=(int)($_POST['return_client_id']??0);
+    $returnUrl=receivablesReturnUrl($returnSelection['year'],$returnSelection['month'],$returnClientId,is_string($_POST['return_group']??null)?$_POST['return_group']:$filterGroup);
 
 
     /*
@@ -1061,102 +981,13 @@ if (
 |--------------------------------------------------------------------------
 */
 
-$filterStart =
-    trim(
-        $_GET['date_start']
-            ?? $defaultStart
-    );
-
-
-$filterEnd =
-    trim(
-        $_GET['date_end']
-            ?? $defaultEnd
-    );
-
-
-$filterClient =
-    (int)(
-        $_GET['client_id']
-        ?? 0
-    );
-
-
-/*
-|--------------------------------------------------------------------------
-| VALIDAR DATA INICIAL
-|--------------------------------------------------------------------------
-*/
-
-if (!validDate($filterStart)) {
-
-    $filterStart =
-        $defaultStart;
-}
-
-
-/*
-|--------------------------------------------------------------------------
-| VALIDAR DATA FINAL
-|--------------------------------------------------------------------------
-*/
-
-if (!validDate($filterEnd)) {
-
-    $filterEnd =
-        $defaultEnd;
-}
-
-
-/*
-|--------------------------------------------------------------------------
-| DATA FINAL NÃO PODE SER MENOR QUE INICIAL
-|--------------------------------------------------------------------------
-*/
-
-if ($filterEnd < $filterStart) {
-
-    flash(
-        'danger',
-        'A data final não pode ser anterior à data inicial.'
-    );
-
-
-    redirect(
-        base_url(
-            'receivables.php'
-        )
-    );
-}
-
-
-/*
-|--------------------------------------------------------------------------
-| RECALCULAR CICLOS DA PESQUISA
-|--------------------------------------------------------------------------
-|
-| Na abertura normal, recalcula o período padrão.
-| Se o usuário pesquisar meses posteriores, os respectivos ciclos também
-| serão calculados e apresentados, incluindo as próximas parcelas.
-|
-*/
-
-try {
-
-    recalculateCyclesForPeriod(
-        $pdo,
-        $filterStart,
-        $filterEnd
-    );
-} catch (Throwable $e) {
-
-    flash(
-        'danger',
-        'Não foi possível recalcular o período pesquisado: '
-            . $e->getMessage()
-    );
-}
-
+$filterClient=(int)($_GET['client_id']??0);
+try{
+    $firstDay=new DateTimeImmutable($filterCompetence.'-01');
+    recalculate_cycle($pdo,$firstDay->modify('-1 month')->format('Y-m-16'),$filterCompetence.'-15');
+}catch(Throwable $error){flash('danger','Não foi possível calcular a competência selecionada: '.$error->getMessage());}
+$competenceStates=receivable_competence_states($pdo,$filterYear);
+$competenceYears=receivable_competence_years($pdo,$filterYear,ticket_financial_today());
 
 /*
 |--------------------------------------------------------------------------
@@ -1180,8 +1011,7 @@ $filterClients =
 | CONSULTA
 |--------------------------------------------------------------------------
 |
-| Um ciclo será exibido quando ele tiver interseção com o período
-| pesquisado.
+| Somente a competência selecionada será exibida, para qualquer ciclo do cliente.
 |
 */
 
@@ -1228,15 +1058,11 @@ $sql = "
         ON c.id = r.client_id
 
     WHERE
-        r.cycle_start <= ?
-        AND r.cycle_end >= ?
+        r.competence = ?
 ";
 
 
-$params = [
-    $filterEnd,
-    $filterStart
-];
+$params = [$filterCompetence];
 
 
 /*
@@ -1467,229 +1293,46 @@ render_header(
 ?>
 
 
-<!-- ================================================================
-     FILTROS
-================================================================= -->
-
-<div class="card mb-3">
-
-    <div class="card-body">
-
-
-        <form
-            method="get"
-            id="receivablesFilterForm">
-
-
-            <div
-                class="
-                    row
-                    g-2
-                    align-items-end
-                ">
-
-
-                <!-- DE -->
-
-                <div class="col-md-2">
-
-                    <label class="form-label">
-
-                        De
-
-                    </label>
-
-
-                    <input
-                        class="form-control"
-                        type="date"
-                        name="date_start"
-                        id="date_start"
-                        value="<?= e(
-                                    $filterStart
-                                ) ?>"
-                        required>
-
-                </div>
-
-
-                <!-- ATÉ -->
-
-                <div class="col-md-2">
-
-                    <label class="form-label">
-
-                        Até
-
-                    </label>
-
-
-                    <input
-                        class="form-control"
-                        type="date"
-                        name="date_end"
-                        id="date_end"
-                        min="<?= e(
-                                    $filterStart
-                                ) ?>"
-                        value="<?= e(
-                                    $filterEnd
-                                ) ?>"
-                        required>
-
-                </div>
-
-
-                <!-- CLIENTE -->
-
-                <div class="col-md-4">
-
-                    <label class="form-label">
-
-                        Cliente
-
-                    </label>
-
-
-                    <select
-                        class="form-select"
-                        name="client_id">
-
-
-                        <option value="0">
-
-                            Todos os clientes
-
-                        </option>
-
-
-                        <?php
-                        foreach (
-                            $filterClients
-                            as $client
-                        ):
-                        ?>
-
-
-                            <option
-                                value="<?= (int)$client['id'] ?>"
-                                <?= (
-                                    $filterClient
-                                    ===
-                                    (int)$client['id']
-                                )
-                                    ? 'selected'
-                                    : ''
-                                ?>>
-
-                                <?= e(
-                                    $client['name']
-                                ) ?>
-
-                            </option>
-
-
-                        <?php endforeach; ?>
-
-
-                    </select>
-
-                </div>
-
-
-                <div class="col-md-auto">
-                    <label class="form-label" for="receivable-group">Grupo de clientes</label>
-                    <select class="form-select" name="group" id="receivable-group">
-                        <?php foreach(['all'=>'Todos','with'=>'Com contrato','without'=>'Sem contrato'] as $group=>$label): ?>
-                        <option value="<?= e($group) ?>" <?= $filterGroup===$group?'selected':'' ?>><?= e($label) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <!-- FILTRAR -->
-
-                <div class="col-md-auto">
-
-                    <button
-                        class="btn btn-primary"
-                        type="submit">
-
-                        Filtrar
-
-                    </button>
-
-                </div>
-
-
-                <!-- LIMPAR -->
-
-                <div class="col-md-auto">
-
-                    <a
-                        href="<?= e(
-                                    base_url(
-                                        'receivables.php'
-                                    )
-                                ) ?>"
-                        class="
-                            btn
-                            btn-outline-secondary
-                        ">
-
-                        Período padrão
-
-                    </a>
-
-                </div>
-
-
+<!-- Navegação por competência, sem interseção de ciclos de clientes. -->
+<div class="card mb-3"><div class="card-body">
+    <form method="get" id="receivablesFilterForm">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-5"><label class="form-label" for="receivable-client">Cliente</label>
+                <select class="form-select" name="client_id" id="receivable-client">
+                    <option value="0">Todos os clientes</option>
+                    <?php foreach($filterClients as $client): ?><option value="<?= (int)$client['id'] ?>" <?= $filterClient===(int)$client['id']?'selected':'' ?>><?= e($client['name']) ?></option><?php endforeach; ?>
+                </select>
             </div>
-
-
-        </form>
-
-
-    </div>
-
-</div>
-
-
-<!-- ================================================================
-     INFORMAÇÃO DO PERÍODO
-================================================================= -->
-
-<div class="mb-3 text-muted">
-
-    Período exibido:
-
-    <strong>
-
-        <?= date(
-            'd/m/Y',
-            strtotime(
-                $filterStart
-            )
-        ) ?>
-
-    </strong>
-
-    até
-
-    <strong>
-
-        <?= date(
-            'd/m/Y',
-            strtotime(
-                $filterEnd
-            )
-        ) ?>
-
-    </strong>
-
-</div>
-
-
+            <div class="col-md-3"><label class="form-label" for="receivable-group">Grupo de clientes</label>
+                <select class="form-select" name="group" id="receivable-group">
+                    <?php foreach(['all'=>'Todos','with'=>'Com contrato','without'=>'Sem contrato'] as $group=>$label): ?><option value="<?= e($group) ?>" <?= $filterGroup===$group?'selected':'' ?>><?= e($label) ?></option><?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-md-auto"><button class="btn btn-primary" type="submit" id="receivable-filter-submit" name="month" value="<?= $filterMonth ?>">Filtrar</button></div>
+        </div>
+        <div class="competence-navigation mt-3" aria-label="Competências do ano">
+            <?php for($month=1;$month<=12;$month++): $state=$competenceStates[$month];$description=$state['settled']?'Quitada':($state['accounts']===0?'Sem contas geradas':'Há contas não quitadas'); ?>
+            <button type="submit" name="month" value="<?= $month ?>" class="competence-button <?= $state['settled']?'competence-settled':'competence-pending' ?> <?= $month===$filterMonth?'competence-selected':'' ?>" <?= $month===$filterMonth?'aria-current="page"':'' ?> title="<?= e(str_pad((string)$month,2,'0',STR_PAD_LEFT).'/'.$filterYear.' — '.$description) ?>" aria-label="<?= e('Competência '.str_pad((string)$month,2,'0',STR_PAD_LEFT).'/'.$filterYear.': '.$description) ?>"><?= $month ?></button>
+            <?php endfor; ?>
+            <label class="visually-hidden" for="receivable-year">Ano de referência</label>
+            <select class="form-select competence-year" id="receivable-year" name="year" aria-label="Ano de referência">
+                <?php foreach($competenceYears as $year): ?><option value="<?= $year ?>" <?= $year===$filterYear?'selected':'' ?>><?= $year ?></option><?php endforeach; ?>
+            </select>
+        </div>
+        <div class="small text-muted mt-2">Verde: competência quitada. Tomato: há contas não quitadas ou sem contas geradas. As cores consideram todos os clientes.</div>
+    </form>
+</div></div>
+<div class="mb-3 text-muted">Competência exibida: <strong><?= e(str_pad((string)$filterMonth,2,'0',STR_PAD_LEFT).'/'.$filterYear) ?></strong></div>
 
 <style>
+    .competence-navigation { display:flex; flex-wrap:nowrap; gap:.5rem; align-items:center; overflow-x:auto; padding:.25rem; }
+    .competence-button { flex:0 0 auto; width:2.5rem; height:2.5rem; border:1px solid transparent; border-radius:.375rem; font-weight:600; }
+    .competence-pending { background:tomato; color:#111; }
+    .competence-settled { background:#198754; color:#fff; }
+    .competence-selected { outline:3px solid #204457; outline-offset:1px; font-weight:800; }
+    .competence-button:focus-visible { outline:3px solid #111; outline-offset:2px; }
+    .competence-year { flex:0 0 7rem; width:7rem; margin-left:.25rem; }
+
     #receivablesTable {
         font-size: 0.92rem;
     }
@@ -1906,8 +1549,8 @@ render_header(
                                     <input type="hidden" name="action" value="set_due_date">
                                     <input type="hidden" name="receivable_id" value="<?= (int)$row['id'] ?>">
                                     <input type="hidden" name="due_current" value="<?= e($row['due_date']) ?>">
-                                    <input type="hidden" name="return_date_start" value="<?= e($filterStart) ?>">
-                                    <input type="hidden" name="return_date_end" value="<?= e($filterEnd) ?>">
+                                    <input type="hidden" name="return_year" value="<?= $filterYear ?>">
+                                    <input type="hidden" name="return_month" value="<?= $filterMonth ?>">
                                     <input type="hidden" name="return_client_id" value="<?= (int)$filterClient ?>">
                                     <input type="hidden" name="return_group" value="<?= e($filterGroup) ?>">
                                     <label class="form-label" for="cycle-due-<?= (int)$row['id'] ?>">Vencimento de <?= e(substr($row['competence'],5,2).'/'.substr($row['competence'],0,4)) ?></label>
@@ -2149,8 +1792,7 @@ render_header(
                             ">
 
                             Nenhuma conta encontrada
-                            para o período e cliente
-                            selecionados.
+                            para a competência e os filtros selecionados.
 
                         </td>
 
@@ -2237,13 +1879,11 @@ render_header(
 
                             <input
                                 type="hidden"
-                                name="return_date_start"
-                                value="<?= e($filterStart) ?>">
+                                name="return_year" value="<?= $filterYear ?>">
 
                             <input
                                 type="hidden"
-                                name="return_date_end"
-                                value="<?= e($filterEnd) ?>">
+                                name="return_month" value="<?= $filterMonth ?>">
 
                             <input
                                 type="hidden"
@@ -2672,13 +2312,11 @@ render_header(
 
                                                         <input
                                                             type="hidden"
-                                                            name="return_date_start"
-                                                            value="<?= e($filterStart) ?>">
+                                                            name="return_year" value="<?= $filterYear ?>">
 
                                                         <input
                                                             type="hidden"
-                                                            name="return_date_end"
-                                                            value="<?= e($filterEnd) ?>">
+                                                            name="return_month" value="<?= $filterMonth ?>">
 
                                                         <input
                                                             type="hidden"
@@ -2831,8 +2469,8 @@ render_header(
                             <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
                             <input type="hidden" name="action" value="add_discount">
                             <input type="hidden" name="receivable_id" value="<?= (int)$row['id'] ?>">
-                            <input type="hidden" name="return_date_start" value="<?= e($filterStart) ?>">
-                            <input type="hidden" name="return_date_end" value="<?= e($filterEnd) ?>">
+                            <input type="hidden" name="return_year" value="<?= $filterYear ?>">
+                            <input type="hidden" name="return_month" value="<?= $filterMonth ?>">
                             <input type="hidden" name="return_client_id" value="<?= (int)$filterClient ?>">
                             <input type="hidden" name="return_group" value="<?= e($filterGroup) ?>">
 
@@ -2990,8 +2628,8 @@ render_header(
                                                         <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
                                                         <input type="hidden" name="action" value="reverse_discount">
                                                         <input type="hidden" name="discount_id" value="<?= (int)$discount['id'] ?>">
-                                                        <input type="hidden" name="return_date_start" value="<?= e($filterStart) ?>">
-                                                        <input type="hidden" name="return_date_end" value="<?= e($filterEnd) ?>">
+                                                        <input type="hidden" name="return_year" value="<?= $filterYear ?>">
+                                                        <input type="hidden" name="return_month" value="<?= $filterMonth ?>">
                                                         <input type="hidden" name="return_client_id" value="<?= (int)$filterClient ?>">
                             <input type="hidden" name="return_group" value="<?= e($filterGroup) ?>">
 
@@ -3058,103 +2696,12 @@ render_header(
 <?php endforeach; ?>
 
 
-<!-- ================================================================
-     VALIDAÇÃO DAS DATAS
-================================================================= -->
-
 <script>
-    document.addEventListener(
-        'DOMContentLoaded',
-        function() {
-
-            const start =
-                document.getElementById(
-                    'date_start'
-                );
-
-            const end =
-                document.getElementById(
-                    'date_end'
-                );
-
-            const form =
-                document.getElementById(
-                    'receivablesFilterForm'
-                );
-
-
-            if (
-                !start ||
-                !end ||
-                !form
-            ) {
-
-                return;
-            }
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | ALTEROU DATA INICIAL
-            |--------------------------------------------------------------------------
-            */
-
-            start.addEventListener(
-                'change',
-                function() {
-
-                    end.min =
-                        start.value;
-
-
-                    if (
-                        end.value &&
-                        end.value <
-                        start.value
-                    ) {
-
-                        end.value =
-                            start.value;
-                    }
-
-                }
-            );
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | SUBMIT
-            |--------------------------------------------------------------------------
-            */
-
-            form.addEventListener(
-                'submit',
-                function(event) {
-
-                    if (
-                        start.value &&
-                        end.value &&
-                        end.value <
-                        start.value
-                    ) {
-
-                        event.preventDefault();
-
-
-                        alert(
-                            'A data final não pode ser anterior à data inicial.'
-                        );
-
-
-                        end.focus();
-                    }
-
-                }
-            );
-
-        }
-    );
+document.addEventListener('DOMContentLoaded',function(){
+    const year=document.getElementById('receivable-year');
+    const filter=document.getElementById('receivable-filter-submit');
+    if(year&&filter)year.addEventListener('change',function(){filter.click();});
+});
 </script>
-
 
 <?php render_footer(); ?>

@@ -1,0 +1,36 @@
+<?php
+$r=http('receivables.php');$xp=html($r['body']);check($r['status']===200,'Abre Contas a Receber');
+check(str_contains($r['body'],'11/2026'),'Abertura seleciona mês e ano atuais');
+check($xp->query('//input[@name="date_start" or @name="date_end"]')->length===0&&!str_contains($r['body'],'Período padrão'),'De/Até/Período padrão removidos');
+check($xp->query('//button[contains(@class,"competence-button")]')->length===12,'Doze botões numerados');
+for($m=1;$m<=12;$m++)check(trim(button($xp,$m)->textContent)===(string)$m,'Número do mês '.$m);
+check(button($xp,11)->getAttribute('aria-current')==='page','Competência selecionada identificada sem trocar cor');
+check($xp->query('//select[@name="year"]/option[@selected and @value="2026"]')->length===1,'Ano atual selecionado');
+$rows=$xp->query('//table[@id="receivablesTable"]/tbody/tr[td[2]]');check($rows->length===4,'Novembro inclui somente suas quatro contas');foreach($rows as $row)check(trim($row->childNodes->item(3)->textContent)==='2026-11'||str_contains($row->textContent,'2026-11'),'Linha pertence à competência11');
+check(color($xp,1)==='tomato','Mês sem contas é Tomato');check(color($xp,7)==='tomato','Conta zerada sem atividade não inventa quitação');check(color($xp,9)==='green','Competência integralmente quitada é verde');check(color($xp,10)==='tomato','Mês encerrado devendo permanece Tomato mesmo com pagamento posterior');check(color($xp,11)==='green','Todos os clientes de novembro quitados');check(color($xp,12)==='tomato','Uma pendência mantém dezembro Tomato');
+$past=history();$before=snapshot();http('receivables.php?year=2026&month=10');check(snapshot()===$before,'Consultar competência encerrada não altera valores/históricos');
+$r=http('receivables.php?year=2026&month=12&date_start=2026-11-16&date_end=2026-12-15');$xp=html($r['body']);
+check(!str_contains($xp->query('//table[@id="receivablesTable"]')->item(0)->textContent,'Bruno fictício'),'Bruno quitado de11 não aparece em12 por sobreposição de datas');
+foreach($xp->query('//table[@id="receivablesTable"]/tbody/tr[td[2]]') as $row)check(str_contains($row->textContent,'2026-12'),'Dezembro não mistura outras competências');
+check(history()===$past,'Filtro de dezembro preserva todas as contas até novembro');
+check(account(2,'2026-12')===null,'Filtro não inventa conta de Bruno sem cobrança');check(account(3,'2026-12')!==null,'Gera projeção da competência selecionada conforme cálculo existente');
+check((int)$pdo->query("SELECT COUNT(*) FROM receivables WHERE competence='2027-02'")->fetchColumn()===0,'Consultar dezembro não gera fevereiro nem outros meses');
+$r=http('receivables.php?year=2026&month=12&client_id=2&group=without');$xp=html($r['body']);check($xp->query('//table[@id="receivablesTable"]/tbody/tr[td[2]]')->length===0,'Cliente/grupo combinam com a competência escolhida');check(color($xp,12)==='tomato','Cor global ignora filtro de cliente sem dívida');check(str_contains($r['body'],'para a competência e os filtros selecionados.'),'Mensagem vazia identifica a competência');
+$r=http('receivables.php?year=2026&month=11&client_id=2&group=without');$xp=html($r['body']);check($xp->query('//table[@id="receivablesTable"]/tbody/tr[td[2]]')->length===1,'Bruno aparece somente em novembro quando filtrado');check(color($xp,10)==='tomato'&&color($xp,11)==='green','Cores globais não mudam com cliente/grupo');
+check($xp->query('//form//input[@name="return_year" and @value="2026"]')->length>0&&$xp->query('//form//input[@name="return_month" and @value="11"]')->length>0,'Formulários carregam ano e mês de retorno');
+foreach(['month=0','month=13','month%5B%5D=11','year=0999','year=10000','year%5B%5D=2026','year=texto'] as $query){$before=snapshot();check(http('receivables.php?'.$query)['status']===400,'Filtro inválido recusado '.$query);check(snapshot()===$before,'Filtro inválido não recalcula contas '.$query);}
+check(http('receivables.php','tecnico')['status']===403,'Técnico continua sem permissão financeira');check(http('receivables.php','financeiro')['status']===200,'Financeiro acessa navegação mensal');
+$r=http('receivables.php?year=2025&month=12');$xp=html($r['body']);check(str_contains($r['body'],'12/2025')&&$xp->query('//table[@id="receivablesTable"]/tbody/tr[td[2]]')->length===0,'Troca de ano não apresenta contas de outro ano');check(color($xp,12)==='tomato','Mês vazio de outro ano continua Tomato');
+$r=post(1,'pay',['amount'=>'20'],'with');check($r['status']===302&&str_contains($r['location'],'year=2026')&&str_contains($r['location'],'month=12')&&str_contains($r['location'],'client_id=1')&&str_contains($r['location'],'group=with'),'Pagamento parcial preserva mês/ano/cliente/grupo no retorno');check(account(1,'2026-12')['paid_amount']==='20.00','Recebimento parcial realizado no mês correto');
+$r=post(1,'add_discount',['amount'=>'110'],'with');check($r['status']===302&&str_contains($r['location'],'month=12'),'Desconto mantém competência no retorno');check(account(1,'2026-12')['total_amount']==='20.00','Desconto quita somente a conta escolhida');
+$xp=html(http('receivables.php?year=2026&month=12&client_id=1&group=with')['body']);check(color($xp,12)==='tomato','Cliente selecionado quitado não deixa verde mês com outros devedores');
+foreach([3,5] as $id){$a=account($id,'2026-12');post($id,'pay',['amount'=>$a['total_amount']]);}
+$xp=html(http('receivables.php?year=2026&month=12')['body']);check(color($xp,12)==='green','Verde somente depois de quitar todos os clientes');
+$payment=(int)$pdo->query('SELECT MAX(id) FROM payments WHERE receivable_id='.(int)account(3,'2026-12')['id'])->fetchColumn();$r=post(3,'reverse_payment',['payment_id'=>(string)$payment],'with');check($r['status']===302&&str_contains($r['location'],'month=12')&&str_contains($r['location'],'group=with'),'Estorno de pagamento preserva filtros');check(color(html(http('receivables.php?year=2026&month=12')['body']),12)==='tomato','Estorno que reabre uma dívida volta o mês para Tomato');
+$discount=(int)$pdo->query('SELECT MAX(id) FROM discounts WHERE receivable_id='.(int)account(1,'2026-12')['id'])->fetchColumn();$r=post(1,'reverse_discount',['discount_id'=>(string)$discount],'with');check($r['status']===302&&str_contains($r['location'],'month=12'),'Estorno de desconto preserva competência');check(account(1,'2026-12')['total_amount']==='130.00','Estorno não mudou competência/valor original de cobrança');
+$r=post(2,'set_due_date',['due_date'=>'2026-11-25','due_current'=>account(2,'2026-11')['due_date']],'without','2026-11');check($r['status']===302&&str_contains($r['location'],'month=11')&&str_contains($r['location'],'group=without'),'Vencimento manual retorna para a competência original');check(account(2,'2026-11')['due_date']==='2026-11-25','Vencimento muda somente na conta selecionada');
+check((int)$pdo->query('SELECT COUNT(*) FROM stock_movements')->fetchColumn()===0,'Navegação não cria movimentação de estoque');
+check((int)$pdo->query('SELECT COUNT(*) FROM material_cost_allocations')->fetchColumn()===0,'Navegação não cria custo de materiais');
+$a=account(5,'2026-10');check($a['total_amount']==='20.00'&&$a['paid_amount']==='0.00'&&$a['closed_at']!==null,'Cor histórica não altera a conta encerrada que transportou dívida');
+// Restore the preview to a clean paid November, with December genuinely pending.
+http('receivables.php?year=2026&month=11');

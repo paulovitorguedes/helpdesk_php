@@ -20,7 +20,7 @@ function cbClient(int $id,array $changes=[],string $role='admin'):array{
     if($row['has_contract'])$post['has_contract']='1';$post=array_replace($post,$changes);if(($post['has_contract']??null)===null)unset($post['has_contract']);return cbHttp('clients.php',$post,$role);
 }
 function cbAccount(int $client,string $month):array{global $pdo;$s=$pdo->prepare('SELECT * FROM receivables WHERE client_id=? AND competence=?');$s->execute([$client,$month]);return $s->fetch()?:[];}
-function cbRecalculate():void{$r=cbHttp('receivables.php?date_start=2026-10-16&date_end=2026-12-15');cbCheck($r['status']===200&&!str_contains($r['body'],'Fatal error')&&!str_contains($r['body'],'Não foi possível recalcular'),'Recálculo real HTTP sem falha');}
+function cbRecalculate():void{foreach(['2026-11','2026-12','2027-01'] as $month){$r=cbHttp('receivables.php?year='.substr($month,0,4).'&month='.(int)substr($month,5,2));cbCheck($r['status']===200&&!str_contains($r['body'],'Fatal error')&&!str_contains($r['body'],'Não foi possível calcular'),'Recálculo real HTTP da competência '.$month.' sem falha');}}
 try{
     $pdo->exec('CREATE DATABASE '.$database);$pdo->exec('USE '.$database);$pdo->exec(file_get_contents(__DIR__.'/fixtures/purchase-integration-base.sql'));
     foreach(['20261105_purchase_payables.sql','20261105_payable_payments.sql','20261109_material_invoices.sql','20261118_ticket_financial_locks.sql','20261118_material_cost_origins.sql','20261118_ticket_status_events.sql','20261119_contract_billing.sql'] as $file)$pdo->exec(file_get_contents(dirname(__DIR__).'/sql/migrations/'.$file));
