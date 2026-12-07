@@ -3,362 +3,24 @@
 require_once __DIR__ . '/../src/layout.php';
 
 require_page_access('dashboard.php');
-require_once __DIR__ . '/../src/material_rules.php';
-
-$year =
-    (int)(
-        $_GET['year']
-        ?? date('Y')
-    );
-
-$pdo = db();
-
-
-/*
-|--------------------------------------------------------------------------
-| KPIs
-|--------------------------------------------------------------------------
-*/
-
-$k = [];
-
-$k['ativos'] =
-    (int)$pdo
-        ->query("
-        SELECT COUNT(*)
-        FROM clients
-        WHERE status = 'ativo'
-          AND deleted_at IS NULL
-    ")
-        ->fetchColumn();
-
-$k['inativos'] =
-    (int)$pdo
-        ->query("
-        SELECT COUNT(*)
-        FROM clients
-        WHERE status = 'inativo'
-          AND deleted_at IS NULL
-    ")
-        ->fetchColumn();
-
-foreach (
-    [
-        'aberto',
-        'pendente',
-        'solucionado',
-        'fechado'
-    ]
-    as $status
-) {
-
-    $stmt = $pdo->prepare("
-        SELECT COUNT(*)
-        FROM tickets
-        WHERE status = ?
-    ");
-
-    $stmt->execute([
-        $status
-    ]);
-
-    $k[$status] =
-        (int)$stmt->fetchColumn();
-}
-
-
-/*
-|--------------------------------------------------------------------------
-| RECEITA DO MÊS
-|--------------------------------------------------------------------------
-|
-| IMPORTANTE:
-|
-| total_amount contém o Saldo anterior transportado pelo Contas a Receber.
-| Para o Dashboard, "Receita prevista" deve representar somente aquilo que
-| pertence à competência do mês.
-|
-| Portanto:
-|
-| receita mensal = total_amount - previous_balance
-|
-| Isso impede que uma dívida de setembro seja somada novamente em outubro,
-| novembro etc.
-|--------------------------------------------------------------------------
-*/
-
-$currentMonth =
-    (int)date('m');
-
-$stmt = $pdo->prepare("
-    SELECT
-        COALESCE(
-            SUM(
-                GREATEST(
-                    total_amount - previous_balance,
-                    0
-                )
-            ),
-            0
-        ) AS previsto_mes,
-
-        COALESCE(
-            SUM(paid_amount),
-            0
-        ) AS recebido_mes
-
-    FROM receivables
-
-    WHERE YEAR(due_date) = ?
-      AND MONTH(due_date) = ?
-");
-
-$stmt->execute([
-    $year,
-    $currentMonth
-]);
-
-[
-    $prev,
-    $recv
-] =
-    $stmt->fetch(
-        PDO::FETCH_NUM
-    );
-
-
-/*
-|--------------------------------------------------------------------------
-| DESPESAS
-|--------------------------------------------------------------------------
-|
-| Mesma regra usada em Contas a Pagar:
-|
-| - sem parcelamento: total no mês do vencimento;
-| - parcelado: somente installment_value em cada mês projetado.
-|--------------------------------------------------------------------------
-*/
-
-$expenses =
-    array_fill(
-        1,
-        12,
-        0.0
-    );
-
-$payables =
-    $pdo
-    ->query("
-        SELECT
-            due_date,
-            total_amount,
-            installments,
-            current_installment,
-            installment_value,
-            configuration_pending
-        FROM payables
-        WHERE configuration_pending = 0 AND due_date IS NOT NULL
-    ")
-    ->fetchAll();
-
-foreach ($payables as $payable) {
-
-    $due =
-        new DateTimeImmutable(
-            $payable['due_date']
-        );
-
-    $installments =
-        max(
-            1,
-            (int)$payable['installments']
-        );
-
-    $currentInstallment =
-        max(
-            1,
-            (int)$payable['current_installment']
-        );
-
-
-    /*
-    | À vista / parcela única
-    */
-
-    if ($installments <= 1) {
-
-        if (
-            (int)$due->format('Y')
-            ===
-            $year
-        ) {
-
-            $expenses[(int)$due->format('m')] +=
-                (float)$payable['total_amount'];
-        }
-
-        continue;
-    }
-
-
-    /*
-    | Parcelado
-    */
-
-    $installmentValue =
-        (float)$payable['installment_value'];
-
-    if ($installmentValue <= 0) {
-
-        $installmentValue =
-            round(
-                (float)$payable['total_amount']
-                    /
-                    $installments,
-                2
-            );
-    }
-
-    $remaining =
-        $installments
-        -
-        $currentInstallment
-        +
-        1;
-
-    $baseMonth =
-        $due
-        ->modify(
-            'first day of this month'
-        );
-
-    for (
-        $offset = 0;
-        $offset < $remaining;
-        $offset++
-    ) {
-
-        $projected =
-            $baseMonth
-            ->modify(
-                '+'
-                    . $offset
-                    . ' months'
-            );
-
-        if (
-            (int)$projected->format('Y')
-            !==
-            $year
-        ) {
-            continue;
-        }
-
-        $expenses[(int)$projected->format('m')] +=
-            payable_projected_amount($payable, $currentInstallment + $offset);
-    }
-}
-
-$desp =
-    (float)(
-        $expenses[$currentMonth]
-        ?? 0
-    );
-
-
-/*
-|--------------------------------------------------------------------------
-| PAINEL FINANCEIRO ANUAL
-|--------------------------------------------------------------------------
-|
-| A linha BRUTO mostra somente o movimento da própria competência.
-|
-| Exemplo:
-|
-| Outubro:
-| total_amount      = R$ 1.500,00
-| previous_balance  = R$   500,00
-|
-| Bruto de outubro  = R$ 1.000,00
-|
-| Os R$ 500,00 continuam existindo no Contas a Receber, mas não são
-| contabilizados novamente como faturamento de outubro.
-|--------------------------------------------------------------------------
-*/
-
-$stmt = $pdo->prepare("
-    SELECT
-        MONTH(due_date) AS m,
-
-        COALESCE(
-            SUM(
-                GREATEST(
-                    total_amount - previous_balance,
-                    0
-                )
-            ),
-            0
-        ) AS bruto,
-
-        COALESCE(
-            SUM(paid_amount),
-            0
-        ) AS recebido
-
-    FROM receivables
-
-    WHERE YEAR(due_date) = ?
-
-    GROUP BY
-        MONTH(due_date)
-");
-
-$stmt->execute([
-    $year
-]);
-
-$fin = [];
-
-foreach ($stmt as $row) {
-
-    $fin[(int)$row['m']] = $row;
-}
-
-
-/*
-|--------------------------------------------------------------------------
-| ATENDIMENTOS POR CLIENTE
-|--------------------------------------------------------------------------
-*/
-
-$stmt = $pdo->prepare("
-    SELECT
-        c.name,
-        MONTH(t.occurred_at) AS m,
-        COUNT(*) AS total
-    FROM tickets t
-    INNER JOIN clients c
-        ON c.id = t.client_id
-    WHERE YEAR(t.occurred_at) = ?
-    GROUP BY
-        c.id,
-        c.name,
-        MONTH(t.occurred_at)
-    ORDER BY c.name
-");
-
-$stmt->execute([
-    $year
-]);
-
-$attMap = [];
-
-foreach ($stmt as $row) {
-
-    $attMap[$row['name']][(int)$row['m']] =
-        $row['total'];
-}
-
+require_once __DIR__.'/../src/dashboard_metrics.php';
+$today=ticket_financial_today();
+try{$year=dashboard_year($_GET['year']??null,$today);}
+catch(InvalidArgumentException $error){http_response_code(400);exit(e($error->getMessage()));}
+
+$pdo=db();
+try{
+    $pdo->exec('SET TRANSACTION READ ONLY');$pdo->beginTransaction();
+    $k=[];
+    foreach(['ativos'=>'ativo','inativos'=>'inativo'] as $key=>$status){$s=$pdo->prepare('SELECT COUNT(*) FROM clients WHERE status=? AND deleted_at IS NULL');$s->execute([$status]);$k[$key]=(int)$s->fetchColumn();}
+    foreach(['aberto','pendente'] as $status){$s=$pdo->prepare('SELECT COUNT(*) FROM tickets WHERE status=? AND deleted_at IS NULL');$s->execute([$status]);$k[$status]=(int)$s->fetchColumn();}
+    $currentMonth=(int)$today->format('m');$finance=dashboard_financial_metrics($pdo,$year);$fin=$finance['months'];$expenses=[];
+    foreach($fin as $month=>$values)$expenses[$month]=$values['desp'];
+    $prev=$fin[$currentMonth]['bruto'];$recv=$fin[$currentMonth]['recebido'];$desp=$fin[$currentMonth]['desp'];$profit=$fin[$currentMonth]['liquido'];
+    $attMap=dashboard_attendances($pdo,$year);
+    $pdo->commit();
+}catch(Throwable $error){if($pdo->inTransaction())$pdo->rollBack();error_log('Dashboard não concluído: '.$error->getMessage());http_response_code(503);exit('Não foi possível conferir os indicadores. Solicite a verificação dos registros financeiros.');}
+$yearOptions=array_values(array_unique(array_merge(range((int)$today->format('Y')-3,(int)$today->format('Y')+1),[$year])));sort($yearOptions);
 
 render_header(
     'Dashboard Gerencial'
@@ -395,23 +57,7 @@ $months = [
             name="year"
             onchange="this.form.submit()">
 
-            <?php
-            for (
-                $y = date('Y') - 3;
-                $y <= date('Y') + 1;
-                $y++
-            ):
-            ?>
-
-                <option
-                    <?= $y == $year
-                        ? 'selected'
-                        : ''
-                    ?>>
-                    <?= $y ?>
-                </option>
-
-            <?php endfor; ?>
+            <?php foreach($yearOptions as $y): ?><option value="<?= $y ?>" <?= $y===$year?'selected':'' ?>><?= $y ?></option><?php endforeach; ?>
 
         </select>
 
@@ -420,6 +66,7 @@ $months = [
 </div>
 
 
+<div class="mb-3 small text-muted">Referência financeira: <strong><?= e($months[$currentMonth-1].'/'.$year) ?></strong>. Recebimentos e despesas pela data de pagamento; previsão pela competência. Cadastros e chamados abertos mostram a situação atual.</div>
 <div class="row g-3 mb-4">
 
     <?php
@@ -455,11 +102,7 @@ $months = [
             ],
             [
                 'Lucro do mês',
-                money(
-                    (float)$recv
-                        -
-                        $desp
-                )
+                money($profit)
             ]
         ]
         as [
@@ -535,11 +178,11 @@ $months = [
 
                 foreach (
                     [
-                        'Bruto' =>
+                        'Receita prevista' =>
                         'bruto',
                         'Recebido' =>
                         'recebido',
-                        'Despesas' =>
+                        'Despesas pagas' =>
                         'desp',
                         'Líquido' =>
                         'liquido'
@@ -566,39 +209,8 @@ $months = [
                             $month++
                         ):
 
-                            $gross =
-                                (float)(
-                                    $fin[$month]['bruto']
-                                    ?? 0
-                                );
-
-                            $received =
-                                (float)(
-                                    $fin[$month]['recebido']
-                                    ?? 0
-                                );
-
-                            $expense =
-                                (float)(
-                                    $expenses[$month]
-                                    ?? 0
-                                );
-
-                            $value =
-                                $type === 'bruto'
-                                ? $gross
-                                : (
-                                    $type === 'recebido'
-                                    ? $received
-                                    : (
-                                        $type === 'desp'
-                                        ? $expense
-                                        : $received - $expense
-                                    )
-                                );
-
-                            $total +=
-                                $value;
+                            $value=$fin[$month][$type];
+                            $total=dashboard_add_cents($total,finance_cents($value));
 
                         ?>
 
@@ -610,7 +222,7 @@ $months = [
 
 
                         <th class="money">
-                            <?= money($total) ?>
+                            <?= money(dashboard_decimal($total)) ?>
                         </th>
 
                     </tr>
@@ -641,97 +253,29 @@ $months = [
 
 
 <div class="table-wrap">
-
-    <h5>
-        Atendimentos por Cliente
-    </h5>
-
+    <h5>Atendimentos por cliente com contrato e competência</h5>
+    <p class="small text-muted">Somente clientes com contrato e chamados solucionados ou fechados. Presenciais fazem parte de Todos. Cada chamado conta uma vez na sua competência, independentemente das parcelas.</p>
     <div class="table-responsive">
-
-        <table class="table table-sm">
-
-            <thead>
-
-                <tr>
-
-                    <th>
-                        Cliente
-                    </th>
-
-                    <?php foreach ($months as $month): ?>
-
-                        <th>
-                            <?= $month ?>
-                        </th>
-
-                    <?php endforeach; ?>
-
-                    <th>
-                        Total
-                    </th>
-
-                </tr>
-
-            </thead>
-
-
+        <table class="table table-sm" id="dashboard-attendances">
+            <thead><tr><th>Cliente</th><th>Atendimentos</th>
+                <?php for($month=1;$month<=12;$month++): ?><th><?= e(str_pad((string)$month,2,'0',STR_PAD_LEFT).'/'.$year) ?></th><?php endfor; ?>
+                <th>Total</th>
+            </tr></thead>
             <tbody>
-
-                <?php
-                foreach (
-                    $attMap
-                    as $client =>
-                    $monthValues
-                ):
-
-                    $total = 0;
-                ?>
-
-                    <tr>
-
-                        <td>
-                            <?= e($client) ?>
-                        </td>
-
-                        <?php
-                        for (
-                            $month = 1;
-                            $month <= 12;
-                            $month++
-                        ):
-
-                            $value =
-                                (int)(
-                                    $monthValues[$month]
-                                    ?? 0
-                                );
-
-                            $total +=
-                                $value;
-                        ?>
-
-                            <td>
-                                <?= $value ?>
-                            </td>
-
-                        <?php endfor; ?>
-
-                        <th>
-                            <?= $total ?>
-                        </th>
-
-                    </tr>
-
+                <?php $clientIndex=0; foreach($attMap as $clientId=>$client): $striped=($clientIndex++%2)===1; ?>
+                <?php foreach(['presenciais'=>'Presenciais','todos'=>'Todos'] as $type=>$label): ?>
+                <tr class="<?= $striped?'table-active':'' ?>" data-client-id="<?= $clientId ?>" data-attendance-type="<?= e($type) ?>">
+                    <?php if($type==='presenciais'): ?><td rowspan="2" class="align-middle"><?= e($client['name']) ?></td><?php endif; ?>
+                    <td><?= e($label) ?></td>
+                    <?php for($month=1;$month<=12;$month++): ?><td><?= $client[$type][$month] ?></td><?php endfor; ?>
+                    <th><?= array_sum($client[$type]) ?></th>
+                </tr>
                 <?php endforeach; ?>
-
+                <?php endforeach; ?>
             </tbody>
-
         </table>
-
     </div>
-
 </div>
-
 
 <script>
     document.addEventListener(
@@ -754,7 +298,7 @@ $months = [
                         datasets: [
 
                             {
-                                label: 'Bruto',
+                                label: 'Receita prevista',
                                 data: <?= json_encode(
                                             array_map(
                                                 fn($month) =>
@@ -788,7 +332,7 @@ $months = [
                             },
 
                             {
-                                label: 'Despesas',
+                                label: 'Despesas pagas',
                                 data: <?= json_encode(
                                             array_map(
                                                 fn($month) =>
